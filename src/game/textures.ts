@@ -1,8 +1,20 @@
 import Phaser from 'phaser';
 import type { Tile } from '../sim/world';
 import type { PropKind } from '../sim/props';
+import {
+  drawPlayerSheet,
+  drawVillagerSheet,
+  FRAME_HEIGHT,
+  FRAME_WIDTH,
+  POSE_COUNT,
+  VIEWS,
+  VILLAGER_LOOKS,
+} from './characterArt';
 import { drawPixels } from './pixels';
+import { addCharacterFrames } from './CharacterView';
+import { villagerSheet } from './NpcView';
 import { PROP_ART, PROP_DEBRIS_COLORS } from './propArt';
+import { WEAPON_ART } from './weaponArt';
 import { drawTileset, PALETTE, TILESET_HEIGHT, TILESET_WIDTH, WALL_TILES } from './tileset';
 
 // Placeholder art drawn in code. To use real art, load images under the same
@@ -17,7 +29,7 @@ export function createTextures(scene: Phaser.Scene): void {
 
   draw(scene, 'tiles', TILESET_WIDTH, TILESET_HEIGHT, drawTileset);
 
-  for (const { key, width, height, paint } of PROP_ART) draw(scene, key, width, height, paint);
+  for (const { key, width, height, paint } of [...PROP_ART, ...WEAPON_ART]) draw(scene, key, width, height, paint);
 
   const drawDebris = (source: Tile | PropKind, color: string) =>
     draw(scene, debrisKey(source), 2, 2, (ctx) => {
@@ -27,66 +39,12 @@ export function createTextures(scene: Phaser.Scene): void {
   for (const tile of WALL_TILES) drawDebris(tile, PALETTE[tile].light);
   for (const kind of PROP_KINDS) drawDebris(kind, PROP_DEBRIS_COLORS[kind]);
 
-  const playerColors = {
-    o: '#1a1420',
-    // Hat: light, main, shaded, band
-    H: '#f27a62',
-    h: '#d9483b',
-    d: '#a8322f',
-    D: '#7d2429',
-    // Skin and face
-    s: '#f0c090',
-    S: '#cf9468',
-    w: '#fff8ec',
-    e: '#2a1d2e',
-    m: '#a85a48',
-    // Shirt: light, main, shaded
-    B: '#66a5dc',
-    b: '#3f7fbf',
-    v: '#2d5d94',
-    // Belt and buckle, trousers, boots
-    l: '#5a3a24',
-    g: '#e8c050',
-    p: '#3a4a72',
-    q: '#2b3654',
-    k: '#6b4630',
-  };
-  draw(scene, 'player', 16, 20, (ctx) => {
-    drawPixels(ctx, playerColors, [
-      '....oooooooo....',
-      '...ohHHhhhhho...',
-      '..ohHHhhhhhhdo..',
-      '..ohHhhhhhhhdo..',
-      '..ohhhhhhhhddo..',
-      '..oDDDDDDDDDDo..',
-      '.oosssssssssSoo.',
-      '.osssssssssssSo.',
-      '.ossswessswesSo.',
-      '.ossswessswesSo.',
-      '..ossssssmmsSo..',
-      '...oSSSSSSSSo...',
-      '..obBBbbbbbvvo..',
-      '.osbBBbbbbbvvSo.',
-      '.osobbbbbbbvoSo.',
-      '..ollllggllllo..',
-      '...oppppppqqo...',
-      '...opppooqqqo...',
-      '...okkkookkko...',
-      '...oooooooooo...',
-    ]);
-  });
+  const drawSheet = (key: string, paint: (ctx: CanvasRenderingContext2D) => void) =>
+    addCharacterFrames(draw(scene, key, FRAME_WIDTH * POSE_COUNT, FRAME_HEIGHT * VIEWS.length, paint));
+  drawSheet('player', drawPlayerSheet);
+  VILLAGER_LOOKS.forEach((_, look) => drawSheet(villagerSheet(look), (ctx) => drawVillagerSheet(ctx, look)));
 
-  draw(scene, 'gun', 12, 5, (ctx) => {
-    drawPixels(ctx, { o: '#1a1420', G: '#d5dae6', g: '#8d93a6', w: '#8a5a34' }, [
-      '.ooooooooooo',
-      'oGGGGGGGGGgo',
-      'oggggggooooo',
-      '.owwoo......',
-      '.oooo.......',
-    ]);
-  });
-
-  // The "E" key, shown over a door in reach.
+  // The "E" key, shown by things in reach that it works on.
   draw(scene, 'prompt', 9, 10, (ctx) => {
     drawPixels(ctx, { o: '#1a1420', w: '#f4ecd8', d: '#b0a48c' }, [
       '.ooooooo.',
@@ -101,10 +59,6 @@ export function createTextures(scene: Phaser.Scene): void {
       '.ooooooo.',
     ]);
   });
-
-  draw(scene, 'bullet', 5, 3, (ctx) => {
-    drawPixels(ctx, { y: '#ffd75e', w: '#fff6d0' }, ['.yyy.', 'yywww', '.yyy.']);
-  });
 }
 
 function draw(
@@ -113,9 +67,10 @@ function draw(
   width: number,
   height: number,
   paint: (ctx: CanvasRenderingContext2D) => void,
-): void {
+): Phaser.Textures.CanvasTexture {
   const texture = scene.textures.createCanvas(key, width, height);
   if (!texture) throw new Error(`Could not create texture "${key}"`);
   paint(texture.getContext());
   texture.refresh();
+  return texture;
 }

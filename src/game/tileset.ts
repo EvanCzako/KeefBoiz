@@ -68,7 +68,11 @@ const FLOOR_VARIANTS = 8;
 const WOOD_VARIANTS = 4;
 const FIRST_WOOD = FLOOR_VARIANTS * 2; // x2: with and without a wall's shadow
 const DOOR_OPEN_FRAME = FIRST_WOOD + WOOD_VARIANTS * 2;
-const FIRST_WALL = DOOR_OPEN_FRAME + 4; // two directions, with and without shadow
+const FIRST_PIER = DOOR_OPEN_FRAME + 4; // two directions, with and without shadow
+const FIRST_WATER = FIRST_PIER + SIDES; // which sides have water beside them
+const WATER_VARIANTS = 4;
+export const WATER_PHASES = 4; // steps in the ripple animation
+const FIRST_WALL = FIRST_WATER + WATER_VARIANTS * WATER_PHASES * SIDES;
 const FRAMES_PER_LOOK = DAMAGE_STAGES * SIDES;
 
 const firstFrame = {} as Record<WallTile, number>;
@@ -84,12 +88,19 @@ export const TILESET_WIDTH = COLUMNS * S;
 export const TILESET_HEIGHT = Math.ceil(TILESET_FRAMES / COLUMNS) * S;
 
 /** The tileset frame to show at a position, given the tile and its neighbours. */
-export function tileFrame(world: World, tx: number, ty: number, seed: number): number {
+export function tileFrame(world: World, tx: number, ty: number, seed: number, waterPhase = 0): number {
   const tile = world.get(tx, ty);
   const random = hash(tx, ty, seed);
   const shadow = world.isSolid(tx, ty - 1) ? 1 : 0;
   if (tile === Tile.Floor) return (random % FLOOR_VARIANTS) * 2 + shadow;
   if (tile === Tile.WoodFloor) return FIRST_WOOD + (random % WOOD_VARIANTS) * 2 + shadow;
+  if (tile === Tile.Pier) return FIRST_PIER + sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Water);
+  if (tile === Tile.Water) {
+    const shore = sidesWhere(tx, ty, (x, y) => world.get(x, y) !== Tile.Water && world.get(x, y) !== Tile.Pier);
+    const phase = (waterPhase + (random >>> 8)) % WATER_PHASES;
+    return FIRST_WATER + ((random % WATER_VARIANTS) * WATER_PHASES + phase) * SIDES + shore;
+  }
+
   const side = runsNorthSouth(world, tx, ty) ? 1 : 0;
   if (tile === Tile.DoorOpen) return DOOR_OPEN_FRAME + side * 2 + shadow;
 
@@ -98,12 +109,18 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number): n
   const look = style * DETAILS + (random % DETAILS);
   const health = MAX_HP[tile] === 0 ? 1 : world.getHp(tx, ty) / MAX_HP[tile];
   const stage = health === 1 ? 0 : health > 0.5 ? 1 : 2;
-  const open =
-    (world.isSolid(tx, ty - 1) ? 0 : N) |
-    (world.isSolid(tx + 1, ty) ? 0 : E) |
-    (world.isSolid(tx, ty + 1) ? 0 : SOUTH) |
-    (world.isSolid(tx - 1, ty) ? 0 : W);
+  const open = sidesWhere(tx, ty, (x, y) => !world.isSolid(x, y));
   return firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
+}
+
+/** Which of a tile's four neighbours pass a test, as N | E | SOUTH | W flags. */
+function sidesWhere(tx: number, ty: number, test: (tx: number, ty: number) => boolean): number {
+  return (
+    (test(tx, ty - 1) ? N : 0) |
+    (test(tx + 1, ty) ? E : 0) |
+    (test(tx, ty + 1) ? SOUTH : 0) |
+    (test(tx - 1, ty) ? W : 0)
+  );
 }
 
 /**
@@ -171,6 +188,14 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
     drawOpenSideDoor(at(DOOR_OPEN_FRAME + 2 + shadow), shadow === 1);
   }
 
+  for (let sides = 0; sides < SIDES; sides++) {
+    drawPier(at(FIRST_PIER + sides), sides);
+    for (let i = 0; i < WATER_VARIANTS * WATER_PHASES; i++) {
+      const variant = Math.floor(i / WATER_PHASES);
+      drawWater(at(FIRST_WATER + i * SIDES + sides), variant, i % WATER_PHASES, sides);
+    }
+  }
+
   for (const tile of WALL_TILES) {
     STYLES[tile].forEach((style, styleIndex) => {
       for (let detail = 0; detail < DETAILS; detail++) {
@@ -219,6 +244,60 @@ function drawWoodFloor(fill: Fill, variant: number, shadow: boolean): void {
     fill('#563d2f', int(rng, 12), y + 1, 3, 1); // grain
   }
   if (shadow) fill('#2c1e18', 0, 0, S, 3);
+}
+
+/** `shore` is the sides with land beside them. Water sits lower than the ground. */
+function drawWater(fill: Fill, variant: number, phase: number, shore: number): void {
+  const rng = createRng(variant + 80);
+  fill('#1d4a68', 0, 0, S, S);
+  for (let i = 0; i < 4; i++) fill('#1a415d', int(rng, 13) - 1, int(rng, 15), 4 + int(rng, 4), 1 + int(rng, 2));
+  // Ripples drift sideways and stay inside the tile, so they never get cut off.
+  for (let i = 0; i < 2; i++) {
+    const x = 1 + int(rng, 7);
+    const y = 2 + i * 7 + int(rng, 5);
+    const drift = [0, 1, 2, 1][(phase + i * 2) % WATER_PHASES];
+    fill('#2f6d8f', x + drift, y, 5, 1);
+    if (phase !== i) fill('#6fb3cc', x + drift + 1, y, 2, 1);
+  }
+
+  const foam = phase % 2 === 0 ? '#4d92ad' : '#417f9b';
+  if (shore & N) {
+    fill('#3a2f42', 0, 0, S, 3); // the bank
+    fill(OUTLINE, 0, 3, S, 1);
+    fill(foam, 0, 4, S, 1);
+  }
+  if (shore & W) {
+    fill(OUTLINE, 0, 0, 1, S);
+    fill(foam, 1, shore & N ? 4 : 0, 1, S);
+  }
+  if (shore & E) {
+    fill(OUTLINE, S - 1, 0, 1, S);
+    fill(foam, S - 2, shore & N ? 4 : 0, 1, S);
+  }
+  if (shore & SOUTH) {
+    fill(foam, 0, S - 2, S, 1);
+    fill(OUTLINE, 0, S - 1, S, 1);
+  }
+  roundCorners(fill, shore, FLOOR, FLOOR);
+}
+
+/** `water` is the sides with water beside them. */
+function drawPier(fill: Fill, water: number): void {
+  fill('#7d5a3c', 0, 0, S, S);
+  for (let y = 0; y < S; y += 4) {
+    fill('#93704c', 0, y, S, 1);
+    fill('#553a28', 0, y + 3, S, 1);
+  }
+  for (const x of [3, 12]) for (let y = 1; y < S; y += 4) fill('#3f2b1f', x, y); // nails
+  if (water & N) fill(OUTLINE, 0, 0, S, 1);
+  if (water & W) fill(OUTLINE, 0, 0, 1, S);
+  if (water & E) fill(OUTLINE, S - 1, 0, 1, S);
+  if (water & SOUTH) {
+    fill('#143448', 0, S - 4, S, 4); // shadow on the water, and the posts
+    fill(OUTLINE, 0, S - 5, S, 1);
+    fill('#553a28', 1, S - 4, 2, 3);
+    fill('#553a28', S - 3, S - 4, 2, 3);
+  }
 }
 
 const DOOR = PALETTE[Tile.Door];
@@ -438,8 +517,11 @@ function drawEdges(fill: Fill, tile: WallTile, colors: Colors, rng: Rng, open: n
     fill(OUTLINE, x, S - 1 - d);
   });
 
-  if (!natural) return;
-  // Round off the corners where two open sides meet.
+  if (natural) roundCorners(fill, open, FLOOR, FLOOR_SHADOW);
+}
+
+/** Cuts off the corners where two open sides meet, showing the ground behind. */
+function roundCorners(fill: Fill, open: number, aboveColor: string, belowColor: string): void {
   for (const [sides, x, y, dx, dy] of [
     [N | W, 0, 0, 1, 1],
     [N | E, S - 1, 0, -1, 1],
@@ -447,7 +529,7 @@ function drawEdges(fill: Fill, tile: WallTile, colors: Colors, rng: Rng, open: n
     [SOUTH | E, S - 1, S - 1, -1, -1],
   ]) {
     if ((open & sides) !== sides) continue;
-    const background = dy < 0 ? FLOOR_SHADOW : FLOOR;
+    const background = dy < 0 ? belowColor : aboveColor;
     for (let i = 0; i < 3; i++) {
       for (let j = 0; j < 3 - i; j++) fill(background, x + dx * i, y + dy * j);
       fill(OUTLINE, x + dx * i, y + dy * (3 - i));

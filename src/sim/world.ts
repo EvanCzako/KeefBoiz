@@ -12,6 +12,8 @@ export const Tile = {
   Window: 6,
   Door: 7, // closed
   DoorOpen: 8,
+  Water: 9,
+  Pier: 10,
 } as const;
 export type Tile = (typeof Tile)[keyof typeof Tile];
 
@@ -26,9 +28,17 @@ export const MAX_HP: Record<Tile, number> = {
   [Tile.Window]: 1,
   [Tile.Door]: 3,
   [Tile.DoorOpen]: 0,
+  [Tile.Water]: 0,
+  [Tile.Pier]: 0,
 };
 
-const WALKABLE: ReadonlySet<Tile> = new Set([Tile.Floor, Tile.WoodFloor, Tile.DoorOpen]);
+const NOT_SOLID: ReadonlySet<Tile> = new Set([
+  Tile.Floor,
+  Tile.WoodFloor,
+  Tile.DoorOpen,
+  Tile.Water,
+  Tile.Pier,
+]);
 const BUILDING_PARTS: ReadonlySet<Tile> = new Set([Tile.Brick, Tile.Window, Tile.Door]);
 
 export type DamageResult = 'none' | 'damaged' | 'destroyed';
@@ -67,8 +77,14 @@ export class World {
     return this.inBounds(tx, ty) ? this.hp[ty * this.width + tx] : 0;
   }
 
+  /** Whether this is a wall, which stops both players and bullets. */
   isSolid(tx: number, ty: number): boolean {
-    return !WALKABLE.has(this.get(tx, ty));
+    return !NOT_SOLID.has(this.get(tx, ty));
+  }
+
+  /** Whether the tile stops players. Unlike walls, water lets bullets fly over it. */
+  blocksPlayers(tx: number, ty: number): boolean {
+    return this.isSolid(tx, ty) || this.get(tx, ty) === Tile.Water;
   }
 
   get props(): Iterable<Prop> {
@@ -80,7 +96,7 @@ export class World {
   }
 
   addProp(kind: PropKind, tx: number, ty: number, flickers = false): Prop {
-    const prop = { id: this.nextPropId++, kind, tx, ty, hp: PROP_TYPES[kind].hp, flickers };
+    const prop = { id: this.nextPropId++, kind, tx, ty, hp: PROP_TYPES[kind].hp, flickers, on: true };
     this.propsByTile.set(ty * this.width + tx, prop);
     return prop;
   }

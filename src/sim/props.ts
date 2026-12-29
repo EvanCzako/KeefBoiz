@@ -1,8 +1,9 @@
-import type { Building } from './buildings';
-import type { Rng } from './rng';
+import type { Layout } from './layout';
+import { randomInt, type Rng } from './rng';
+import type { Point, Rect } from './structures';
 import { Tile, type World } from './world';
 
-export type PropKind = 'trashCan' | 'lamp' | 'bush';
+export type PropKind = 'trashCan' | 'lamp' | 'bush' | 'crate' | 'well' | 'campfire';
 
 /** A free-standing object, centred on a floor tile. */
 export interface Prop {
@@ -12,6 +13,7 @@ export interface Prop {
   ty: number;
   hp: number;
   flickers: boolean; // lamps only
+  on: boolean; // lamps only
 }
 
 interface PropType {
@@ -27,24 +29,30 @@ export const PROP_TYPES: Record<PropKind, PropType> = {
   trashCan: { hp: 3, halfWidth: 5, halfHeight: 4, solid: true },
   lamp: { hp: 4, halfWidth: 3, halfHeight: 3, solid: true },
   bush: { hp: 2, halfWidth: 7, halfHeight: 6, solid: false },
+  crate: { hp: 2, halfWidth: 6, halfHeight: 5, solid: true },
+  well: { hp: 10, halfWidth: 7, halfHeight: 6, solid: true },
+  campfire: { hp: 3, halfWidth: 5, halfHeight: 4, solid: true },
 };
 
-const LAMPS_IN_THE_OPEN = 7;
-const LAMP_SPACING = 7; // tiles
+const LAMP_SPACING = 6; // tiles
 const FLICKER_EVERY = 3; // one lamp in this many flickers
-const MAX_CANS_PER_BUILDING = 3;
-const BUSH_CLUMPS = 16;
+
+// Beside each house
+const HOUSE_LAMP_CHANCE = 0.85;
+const HOUSE_CAN_CHANCE = 0.45;
+const SECOND_CAN_CHANCE = 0.25; // given a first
+const HOUSE_CRATES = [0, 3] as const;
+
+const LAMP_CAN_CHANCE = 0.2; // beside any lamp
+
+// Out in the open, so that not everything is by a house
+const STRAY_LAMPS = 2;
+const BUSH_CLUMPS = 13;
 const MAX_CLUMP_SIZE = 5;
+const LAKESIDE_BUSHES = [3, 6] as const;
 
-const randomInt = (rng: Rng, min: number, max: number) => min + Math.floor(rng() * (max - min + 1));
-
-export function placeProps(
-  world: World,
-  rng: Rng,
-  spawn: { tx: number; ty: number },
-  buildings: Building[],
-): void {
-  const lamps: { tx: number; ty: number }[] = [];
+export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout): void {
+  const lamps: Point[] = [];
 
   const place = (kind: PropKind, tx: number, ty: number): boolean => {
     if (world.get(tx, ty) !== Tile.Floor || world.propAt(tx, ty)) return false;
@@ -60,37 +68,65 @@ export function placeProps(
     return true;
   };
 
-  for (const { x, y, width, height } of buildings) {
-    // A lamp off one corner, and trash cans against the outside walls.
-    const [cornerX, cornerY] = [rng() < 0.5 ? x - 1 : x + width, rng() < 0.5 ? y - 1 : y + height];
-    place('lamp', cornerX, cornerY);
-    const cans = randomInt(rng, 1, MAX_CANS_PER_BUILDING);
-    for (let placed = 0, tries = 0; placed < cans && tries < 20; tries++) {
-      const along = rng() < 0.5;
-      const far = rng() < 0.5;
-      const tx = along ? randomInt(rng, x, x + width - 1) : far ? x + width : x - 1;
-      const ty = along ? (far ? y + height : y - 1) : randomInt(rng, y, y + height - 1);
-      if (place('trashCan', tx, ty)) placed++;
+  /** Tries random positions until `count` props are placed or it runs out of patience. */
+  const scatter = (kind: PropKind, count: number, position: () => [number, number]): void => {
+    for (let placed = 0, tries = 0; placed < count && tries < count * 30; tries++) {
+      if (place(kind, ...position())) placed++;
     }
-  }
+  };
 
-  const randomTile = (): [number, number] => [
-    randomInt(rng, 1, world.width - 2),
-    randomInt(rng, 1, world.height - 2),
-  ];
-  for (let placed = 0, tries = 0; placed < LAMPS_IN_THE_OPEN && tries < 300; tries++) {
-    if (place('lamp', ...randomTile())) placed++;
-  }
-  for (let placed = 0, tries = 0; placed < BUSH_CLUMPS && tries < 300; tries++) {
-    let [tx, ty] = randomTile();
-    if (!place('bush', tx, ty)) continue;
-    placed++;
-    // Wander from the first bush, planting along the way.
+  /** Bushes wandering out from a starting point. */
+  const plantClump = (tx: number, ty: number): boolean => {
+    if (!place('bush', tx, ty)) return false;
     for (let i = randomInt(rng, 0, MAX_CLUMP_SIZE - 1); i > 0; i--) {
       if (rng() < 0.5) tx += rng() < 0.5 ? -1 : 1;
       else ty += rng() < 0.5 ? -1 : 1;
       place('bush', tx, ty);
     }
+    return true;
+  };
+
+  const anywhere = (): [number, number] => [
+    randomInt(rng, 1, world.width - 2),
+    randomInt(rng, 1, world.height - 2),
+  ];
+  /** A random tile on the path around the outside of a structure. */
+  const alongside = ({ x, y, width, height }: Rect) => (): [number, number] => {
+    const far = rng() < 0.5;
+    return rng() < 0.5
+      ? [randomInt(rng, x, x + width - 1), far ? y + height : y - 1]
+      : [far ? x + width : x - 1, randomInt(rng, y, y + height - 1)];
+  };
+
+  for (const { tx, ty } of layout.clearings) place(rng() < 0.5 ? 'well' : 'campfire', tx, ty);
+
+  for (const house of layout.buildings) {
+    if (rng() < HOUSE_LAMP_CHANCE) {
+      const { x, y, width, height } = house;
+      const cornerOf = (): [number, number] => [
+        rng() < 0.5 ? x - 1 : x + width,
+        rng() < 0.5 ? y - 1 : y + height,
+      ];
+      scatter('lamp', 1, cornerOf);
+    }
+    if (rng() < HOUSE_CAN_CHANCE) scatter('trashCan', rng() < SECOND_CAN_CHANCE ? 2 : 1, alongside(house));
+    scatter('crate', randomInt(rng, ...HOUSE_CRATES), alongside(house));
+  }
+
+  for (const { x, y, width, height } of layout.lakes) {
+    // The shore is uneven, so look anywhere in or just around the lake's bounds.
+    const shore = (): [number, number] => [randomInt(rng, x - 1, x + width), randomInt(rng, y - 1, y + height)];
+    scatter('bush', randomInt(rng, ...LAKESIDE_BUSHES), shore);
+  }
+
+  scatter('lamp', STRAY_LAMPS, anywhere);
+  for (const { tx, ty } of lamps) {
+    if (rng() < LAMP_CAN_CHANCE) {
+      scatter('trashCan', 1, () => [tx + randomInt(rng, -1, 1), ty + randomInt(rng, -1, 1)]);
+    }
+  }
+  for (let planted = 0, tries = 0; planted < BUSH_CLUMPS && tries < 300; tries++) {
+    if (plantClump(...anywhere())) planted++;
   }
 }
 
@@ -106,7 +142,7 @@ function wouldBlockPath(world: World, tx: number, ty: number): boolean {
   // Clockwise from the top left, so that odd entries share an edge with the tile.
   const ring = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([dx, dy]) => {
     const prop = world.propAt(tx + dx, ty + dy);
-    return !world.isSolid(tx + dx, ty + dy) && !(prop && PROP_TYPES[prop.kind].solid);
+    return !world.blocksPlayers(tx + dx, ty + dy) && !(prop && PROP_TYPES[prop.kind].solid);
   });
   if (ring.every(Boolean)) return false;
   // Count the separate walkable stretches of the ring that touch the tile's edges.

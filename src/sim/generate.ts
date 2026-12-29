@@ -1,4 +1,4 @@
-import { placeBuildings, type Building } from './buildings';
+import { digClearings, placeStructures, type Layout } from './layout';
 import { placeProps } from './props';
 import { createRng, type Rng } from './rng';
 import { Tile, World } from './world';
@@ -7,7 +7,7 @@ export interface GeneratedMap {
   world: World;
   /** Tile coordinates, with a clear 3x3 area around them. */
   spawn: { tx: number; ty: number };
-  buildings: Building[];
+  layout: Layout;
 }
 
 const WALL_CHANCE = 0.45;
@@ -15,7 +15,7 @@ const SMOOTHING_PASSES = 5;
 const MIN_CAVE_FRACTION = 0.3;
 const MAX_ATTEMPTS = 20;
 
-/** Cellular-automata caves with small buildings and props in them. The same seed and size always give the same map. */
+/** Cellular-automata caves with clearings, buildings, lakes and props in them. The same seed and size always give the same map. */
 export function generateMap(seed: number, width = 96, height = 96): GeneratedMap {
   const rng = createRng(seed);
 
@@ -27,6 +27,11 @@ export function generateMap(seed: number, width = 96, height = 96): GeneratedMap
   }
 
   // Keeping a single region guarantees that all open floor is connected.
+  // Clearings are dug first, since they can break into caves that were sealed off.
+  const dug = new Uint8Array(width * height);
+  for (const i of cave) dug[i] = 1;
+  const clearings = digClearings(rng, cave, dug, width, height);
+  cave = largestOpenRegion(dug.map((isOpen) => 1 - isOpen), width, height);
   const open = new Uint8Array(width * height);
   for (const i of cave) open[i] = 1;
 
@@ -44,9 +49,9 @@ export function generateMap(seed: number, width = 96, height = 96): GeneratedMap
   }
 
   const spawn = carveSpawn(world, cave);
-  const buildings = placeBuildings(world, rng, spawn);
-  placeProps(world, rng, spawn, buildings);
-  return { world, spawn, buildings };
+  const layout = placeStructures(world, rng, spawn, clearings);
+  placeProps(world, rng, spawn, layout);
+  return { world, spawn, layout };
 }
 
 function isBorder(x: number, y: number, width: number, height: number): boolean {

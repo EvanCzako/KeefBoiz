@@ -1,43 +1,74 @@
 import Phaser from 'phaser';
 import { Simulation, TICK_RATE, type Player, type PlayerInput, type SimEvent } from '../sim/simulation';
 import { PROP_TYPES, type Prop, type PropKind } from '../sim/props';
-import { TILE_SIZE, type Tile } from '../sim/world';
-import { LAMP_OFF, LAMP_ON, propTexture } from './propArt';
+import { WEAPONS } from '../sim/weapons';
+import { Tile, TILE_SIZE } from '../sim/world';
+import { campfireTexture, LAMP_OFF, LAMP_ON, propTexture } from './propArt';
+import { GasView } from './GasView';
+import { GrenadeView } from './GrenadeView';
+import { NpcView } from './NpcView';
+import { PlayerView } from './PlayerView';
 import { createTextures, debrisKey, PROP_KINDS } from './textures';
-import { hash, tileFrame, WALL_TILES } from './tileset';
+import { EXPLOSION_FRAMES, HELD_WEAPONS } from './weaponArt';
+import { hash, tileFrame, WALL_TILES, WATER_PHASES } from './tileset';
 
+const WATER_STEP_MS = 420;
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_FRAME_MS = 100; // after a stall, slow down rather than run a burst of ticks
-const SCREEN_SHAKE = 0.4; // scales every shake; 0 turns it off
+const SCREEN_SHAKE = 0.2; // scales every shake; 0 turns it off
+const MUZZLE_BLEND_TICKS = 8; // how long a shot takes to drift from the barrel onto its true path
+const MAX_SCORCH_MARKS = 40;
+const MAX_PUDDLES = 60;
 const PIXELS_TALL = 260; // roughly how much of the world is visible vertically
 
-const DEPTH = { light: 1, bullet: 9, entity: 10, debris: 11, halo: 12, prompt: 13 };
+const DEPTH = { scorch: 0.5, puddle: 0.6, light: 1, body: 2, bullet: 9, entity: 10, debris: 11, gas: 11.5, halo: 12, explosion: 13, prompt: 14 };
 /** Things standing lower on the screen are in front. */
 const entityDepth = (feetY: number) => DEPTH.entity + feetY / 10000;
 
-/** What's on screen for one prop. Only lamps have lights. */
+/** What's on screen for one prop. Only lamps and campfires have lights. */
 interface PropView {
   prop: Prop;
   image: Phaser.GameObjects.Image;
   lights: Phaser.GameObjects.Image[];
 }
 
+interface BulletView {
+  image: Phaser.GameObjects.Image;
+  firedAt: number; // tick
+  offsetX: number;
+  offsetY: number;
+  trail: number; // ms since the last puff of smoke, for rockets
+}
+
 type Emitter = Phaser.GameObjects.Particles.ParticleEmitter;
-type Keys = Record<'W' | 'A' | 'S' | 'D' | 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'E', Phaser.Input.Keyboard.Key>;
+type Keys = Record<'W' | 'A' | 'S' | 'D' | 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'E' | 'Q', Phaser.Input.Keyboard.Key>;
 
 /** Draws a Simulation and feeds it local input. Game rules belong in src/sim. */
 export class GameScene extends Phaser.Scene {
   sim!: Simulation;
   private me!: Player;
   private layer!: Phaser.Tilemaps.TilemapLayer;
-  private body!: Phaser.GameObjects.Image;
-  private gun!: Phaser.GameObjects.Image;
-  private bullets!: Map<number, Phaser.GameObjects.Image>;
+  private player!: PlayerView;
+  private bullets!: Map<number, BulletView>;
   private debris!: Map<Tile | PropKind, Emitter>;
+  private npcs!: Map<number, NpcView>;
+  private blood!: Emitter;
+  private gasPuffs!: Emitter;
+  private fishBits!: Emitter;
+  private vomit!: Emitter;
+  private grenades!: Map<number, GrenadeView>;
+  private gasClouds!: Map<number, GasView>;
+  private puddles: Phaser.GameObjects.Image[] = [];
   private props!: Map<number, PropView>;
+  private smoke!: Emitter;
+  private fire!: Emitter;
+  private scorchMarks: Phaser.GameObjects.Image[] = [];
+  private weaponLabel = document.getElementById('weapon')!;
   private keys!: Keys;
   private prompt!: Phaser.GameObjects.Image;
-  private interactPressed = false;
+  private pressed = { interact: false, switchWeapon: false };
+  private waterTiles: [number, number][] = [];
+  private waterPhase = 0;
   private accumulator = 0;
   private previous = { x: 0, y: 0 };
 
@@ -58,17 +89,30 @@ export class GameScene extends Phaser.Scene {
     this.createMap();
     this.debris = new Map([...WALL_TILES, ...PROP_KINDS].map((source) => [source, this.createDebris(source)]));
     this.props = new Map([...this.sim.world.props].map((prop) => [prop.id, this.createProp(prop)]));
-    this.body = this.add.image(this.me.x, this.me.y, 'player');
-    this.gun = this.add.image(this.me.x, this.me.y, 'gun');
+    this.smoke = this.createPuffs('smoke', { speed: 28, lifespan: 700 });
+    this.fire = this.createPuffs('fire', { speed: 130, lifespan: 380 });
+    this.scorchMarks = [];
+    this.blood = this.createPuffs('blood', { speed: 60, lifespan: 420 });
+    this.gasPuffs = this.createPuffs('gasPuff', { speed: 90, lifespan: 700 });
+    this.fishBits = this.createPuffs('fishBit', { speed: 110, lifespan: 500 });
+    this.vomit = this.createPuffs('vomitDrop', { speed: 35, lifespan: 350 });
+    this.grenades = new Map();
+    this.gasClouds = new Map();
+    this.puddles = [];
+    this.npcs = new Map(
+      this.sim.npcs.map((npc) => [npc.id, new NpcView(this, npc, hash(npc.id, 0, data.seed), DEPTH.halo)]),
+    );
+    this.player = new PlayerView(this, this.me);
     this.prompt = this.add.image(0, 0, 'prompt').setDepth(DEPTH.prompt).setVisible(false);
 
     this.setUpCamera();
 
     const keyboard = this.input.keyboard!;
-    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,E') as Keys;
+    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,E,Q') as Keys;
     // Remembered until the next tick, so that quick taps between ticks aren't lost.
-    this.interactPressed = false;
-    this.keys.E.on('down', () => (this.interactPressed = true));
+    this.pressed = { interact: false, switchWeapon: false };
+    this.keys.E.on('down', () => (this.pressed.interact = true));
+    this.keys.Q.on('down', () => (this.pressed.switchWeapon = true));
     keyboard.once('keydown-R', () => this.scene.restart({ seed: randomSeed() }));
   }
 
@@ -78,12 +122,14 @@ export class GameScene extends Phaser.Scene {
     while (this.accumulator >= TICK_MS) {
       this.accumulator -= TICK_MS;
       this.previous = { x: this.me.x, y: this.me.y };
-      input.interact = this.interactPressed;
-      this.interactPressed = false;
+      for (const npc of this.npcs.values()) npc.beforeTick();
+      Object.assign(input, this.pressed);
+      this.pressed = { interact: false, switchWeapon: false };
       for (const event of this.sim.step(new Map([[this.me.id, input]]))) this.handleEvent(event);
     }
-    this.drawEntities(this.accumulator / TICK_MS);
-    this.flickerLamps(time);
+    this.drawEntities(this.accumulator / TICK_MS, delta);
+    this.animateLights(time);
+    this.animateWater(time);
   }
 
   private readInput(): PlayerInput {
@@ -96,14 +142,41 @@ export class GameScene extends Phaser.Scene {
       moveY: axis(W.isDown || UP.isDown, S.isDown || DOWN.isDown),
       aim: Math.atan2(target.y - this.me.y, target.x - this.me.x),
       fire: pointer.isDown,
-      interact: false, // set per tick in update()
+      // Set per tick in update()
+      interact: false,
+      switchWeapon: false,
     };
   }
 
   private handleEvent(event: SimEvent): void {
     switch (event.type) {
       case 'shot':
-        this.shake(40, 0.0008);
+        if (WEAPONS[event.weapon].explosive) {
+          this.smoke.explode(5, this.player.muzzle.x, this.player.muzzle.y);
+          this.shake(80, 0.003);
+        } else if (!WEAPONS[event.weapon].thrown) {
+          this.shake(40, 0.0008);
+        }
+        break;
+      case 'gasReleased':
+        this.gasPuffs.explode(26, event.x, event.y);
+        this.fishBits.explode(9, event.x, event.y);
+        this.shake(120, 0.003);
+        break;
+      case 'vomited':
+        this.addPuddle(event.x, event.y, event.facing);
+        break;
+      case 'npcHurt':
+        this.npcs.get(event.id)?.hurt();
+        this.blood.explode(5, event.x, event.y - 4);
+        break;
+      case 'npcDied':
+        this.npcs.get(event.id)?.die(DEPTH.body);
+        this.npcs.delete(event.id);
+        this.blood.explode(14, event.x, event.y - 4);
+        break;
+      case 'explosion':
+        this.showExplosion(event.x, event.y);
         break;
       case 'bulletHit':
         this.debris.get(event.tile)?.explode(3, event.x, event.y);
@@ -133,49 +206,78 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private shake(durationMs: number, intensity: number): void {
-    this.cameras.main.shake(durationMs, intensity * SCREEN_SHAKE);
+  /** Shakes don't interrupt each other, unless forced. */
+  private shake(durationMs: number, intensity: number, force = false): void {
+    this.cameras.main.shake(durationMs, intensity * SCREEN_SHAKE, force);
   }
 
   /** `alpha` is how far we are between the last tick and the next one. */
-  private drawEntities(alpha: number): void {
+  private drawEntities(alpha: number, delta: number): void {
     const x = Phaser.Math.Linear(this.previous.x, this.me.x, alpha);
     const y = Phaser.Math.Linear(this.previous.y, this.me.y, alpha);
-    const facingLeft = Math.abs(this.me.aim) > Math.PI / 2;
-    this.body.setPosition(x, y - 5).setFlipX(facingLeft); // feet at the bottom of the collision box
-    this.body.setDepth(entityDepth(y + 5));
-    this.gun.setDepth(entityDepth(y + 5.1));
-    // The barrel is above the middle of the gun's image, or below it once flipped.
-    this.gun
-      .setPosition(x, y)
-      .setRotation(this.me.aim)
-      .setFlipY(facingLeft)
-      .setOrigin(0.15, facingLeft ? 0.7 : 0.3);
+    const velocity = { x: this.me.x - this.previous.x, y: this.me.y - this.previous.y };
+    this.player.update(x, y, this.me.aim, this.me.weapon, velocity, this.me.sickness, delta, entityDepth);
 
-    const door = this.sim.doorInReach(this.me);
-    this.prompt.setVisible(door !== null);
-    if (door) {
-      // Above the door, or below it if that's where the player isn't.
-      const doorY = (door.ty + 0.5) * TILE_SIZE;
-      const offset = this.me.y < doorY - TILE_SIZE / 2 ? 15 : -15;
-      this.prompt.setPosition((door.tx + 0.5) * TILE_SIZE, doorY + offset);
-    }
+    for (const npc of this.npcs.values()) npc.update(alpha, delta, entityDepth);
+
+    syncViews(this.grenades, this.sim.grenades, (grenade) => new GrenadeView(this, grenade, DEPTH.body));
+    for (const grenade of this.grenades.values()) grenade.update(alpha, entityDepth);
+    syncViews(this.gasClouds, this.sim.gasClouds, (cloud) => new GasView(this, cloud, DEPTH.gas));
+    for (const cloud of this.gasClouds.values()) cloud.update(this.time.now);
+
+    this.drawPrompt();
+    const weaponName = WEAPONS[this.me.weapon].name;
+    if (this.weaponLabel.textContent !== weaponName) this.weaponLabel.textContent = weaponName;
 
     const alive = new Set<number>();
     for (const bullet of this.sim.bullets) {
       alive.add(bullet.id);
-      let image = this.bullets.get(bullet.id);
-      if (!image) {
-        image = this.add.image(0, 0, 'bullet').setDepth(DEPTH.bullet).setRotation(Math.atan2(bullet.vy, bullet.vx));
-        this.bullets.set(bullet.id, image);
-      }
       const behind = (1 - alpha) / TICK_RATE;
-      image.setPosition(bullet.x - bullet.vx * behind, bullet.y - bullet.vy * behind);
+      const bulletX = bullet.x - bullet.vx * behind;
+      const bulletY = bullet.y - bullet.vy * behind;
+      let view = this.bullets.get(bullet.id);
+      if (!view) {
+        const image = this.add
+          .image(0, 0, HELD_WEAPONS[bullet.weapon].shotKey)
+          .setDepth(DEPTH.bullet)
+          .setRotation(Math.atan2(bullet.vy, bullet.vx));
+        // Bullets really start in line with the player's centre, which keeps aiming
+        // exact. Start the picture at the barrel instead, then blend the two.
+        const { muzzle } = this.player;
+        view = { image, firedAt: this.sim.tick, offsetX: muzzle.x - bulletX, offsetY: muzzle.y - bulletY, trail: 0 };
+        this.bullets.set(bullet.id, view);
+      }
+      const blend = Math.max(0, 1 - (this.sim.tick - view.firedAt) / MUZZLE_BLEND_TICKS);
+      view.image.setPosition(bulletX + view.offsetX * blend, bulletY + view.offsetY * blend);
+      if (WEAPONS[bullet.weapon].explosive) {
+        // Leave a trail behind the tail, every few pixels whatever the frame rate.
+        view.trail += delta;
+        if (view.trail >= 25) {
+          view.trail = 0;
+          const angle = view.image.rotation;
+          this.smoke.explode(1, view.image.x - Math.cos(angle) * 7, view.image.y - Math.sin(angle) * 7);
+        }
+      }
     }
-    for (const [id, image] of this.bullets) {
+    for (const [id, view] of this.bullets) {
       if (alive.has(id)) continue;
-      image.destroy();
+      view.image.destroy();
       this.bullets.delete(id);
+    }
+  }
+
+  /** Shows the "E" key by whatever pressing it would affect. */
+  private drawPrompt(): void {
+    const target = this.sim.interactableInReach(this.me);
+    this.prompt.setVisible(target !== null);
+    if (target?.type === 'door') {
+      // Above the door, or below it if that's where the player isn't.
+      const doorY = (target.ty + 0.5) * TILE_SIZE;
+      const offset = this.me.y < doorY - TILE_SIZE / 2 ? 15 : -15;
+      this.prompt.setPosition((target.tx + 0.5) * TILE_SIZE, doorY + offset);
+    } else if (target?.type === 'lamp') {
+      const { tx, ty } = target.prop;
+      this.prompt.setPosition((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE - 44); // above the lantern
     }
   }
 
@@ -184,14 +286,18 @@ export class GameScene extends Phaser.Scene {
     const map = this.make.tilemap({ tileWidth: TILE_SIZE, tileHeight: TILE_SIZE, width, height });
     const tileset = map.addTilesetImage('tiles', 'tiles', TILE_SIZE, TILE_SIZE)!;
     this.layer = map.createBlankLayer('world', tileset) as Phaser.Tilemaps.TilemapLayer;
+    this.waterTiles = [];
     for (let ty = 0; ty < height; ty++) {
-      for (let tx = 0; tx < width; tx++) this.refreshTile(tx, ty);
+      for (let tx = 0; tx < width; tx++) {
+        this.refreshTile(tx, ty);
+        if (this.sim.world.get(tx, ty) === Tile.Water) this.waterTiles.push([tx, ty]);
+      }
     }
   }
 
   private refreshTile(tx: number, ty: number): void {
     if (!this.sim.world.inBounds(tx, ty)) return;
-    this.layer.putTileAt(tileFrame(this.sim.world, tx, ty, this.sim.seed), tx, ty);
+    this.layer.putTileAt(tileFrame(this.sim.world, tx, ty, this.sim.seed, this.waterPhase), tx, ty);
   }
 
   /** For when a tile opens up: its neighbours' edges and shadows change too. */
@@ -210,11 +316,12 @@ export class GameScene extends Phaser.Scene {
       .image(x, feetY, propTexture(prop.kind, hash(prop.tx, prop.ty, this.sim.seed)))
       .setOrigin(0.5, 1)
       .setDepth(entityDepth(feetY));
-    if (prop.kind !== 'lamp') return { prop, image, lights: [] };
+    if (prop.kind !== 'lamp' && prop.kind !== 'campfire') return { prop, image, lights: [] };
 
+    const lightHeight = prop.kind === 'lamp' ? 33 : 8;
     const lights = [
       this.add.image(x, feetY, 'light-pool').setDepth(DEPTH.light),
-      this.add.image(x, feetY - 33, 'light-halo').setDepth(DEPTH.halo), // around the lantern
+      this.add.image(x, feetY - lightHeight, 'light-halo').setDepth(DEPTH.halo),
     ];
     for (const light of lights) light.setBlendMode(Phaser.BlendModes.ADD);
     return { prop, image, lights };
@@ -229,6 +336,58 @@ export class GameScene extends Phaser.Scene {
     this.props.delete(id);
   }
 
+  private createPuffs(texture: string, { speed, lifespan }: { speed: number; lifespan: number }): Emitter {
+    return this.add
+      .particles(0, 0, texture, {
+        speed: { min: speed * 0.2, max: speed },
+        lifespan: { min: lifespan * 0.5, max: lifespan },
+        scale: { start: 1.25, end: 0.25 },
+        alpha: { start: 0.9, end: 0.2 },
+        emitting: false,
+      })
+      .setDepth(DEPTH.debris);
+  }
+
+  private showExplosion(x: number, y: number): void {
+    if (!this.anims.exists('explosion')) {
+      const frames = Array.from({ length: EXPLOSION_FRAMES }, (_, i) => ({ key: `explosion-${i}` }));
+      this.anims.create({ key: 'explosion', frames, frameRate: 20 });
+    }
+    const blast = this.add.sprite(x, y, 'explosion-0').setDepth(DEPTH.explosion).play('explosion');
+    blast.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => blast.destroy());
+    const flash = this.add
+      .image(x, y, 'light-pool')
+      .setDepth(DEPTH.halo)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setScale(2);
+    this.tweens.add({ targets: flash, alpha: 0, duration: 350, onComplete: () => flash.destroy() });
+
+    this.fire.explode(22, x, y);
+    this.smoke.explode(16, x, y);
+    this.shake(260, 0.012, true);
+
+    if (this.sim.world.get(Math.floor(x / TILE_SIZE), Math.floor(y / TILE_SIZE)) === Tile.Water) return;
+    this.scorchMarks.push(this.add.image(x, y, 'scorch').setDepth(DEPTH.scorch));
+    if (this.scorchMarks.length > MAX_SCORCH_MARKS) this.scorchMarks.shift()!.destroy();
+  }
+
+  /** Lands in front of whoever it came from, once the stream has had time to fall. */
+  private addPuddle(x: number, y: number, facing: number): void {
+    const sideways = Math.abs(Math.cos(facing)) > Math.abs(Math.sin(facing));
+    const px = x + (sideways ? Math.sign(Math.cos(facing)) * 11 : 0);
+    const py = y + (sideways ? 5 : Math.sin(facing) > 0 ? 7 : -3);
+    this.vomit.explode(8, px, py);
+    if (this.sim.world.blocksPlayers(Math.floor(px / TILE_SIZE), Math.floor(py / TILE_SIZE))) return;
+
+    const image = this.add
+      .image(px, py, `puddle-${this.puddles.length % 3}`)
+      .setDepth(DEPTH.puddle)
+      .setScale(0.2);
+    this.tweens.add({ targets: image, scale: 1, duration: 550, ease: 'Quad.Out' });
+    this.puddles.push(image);
+    if (this.puddles.length > MAX_PUDDLES) this.puddles.shift()!.destroy();
+  }
+
   private wobble(id: number): void {
     const view = this.props.get(id);
     if (!view) return;
@@ -237,13 +396,28 @@ export class GameScene extends Phaser.Scene {
     this.tweens.add({ targets: view.image, angle: 0, duration: 250, ease: 'Elastic.Out' });
   }
 
-  /** Faulty lamps stay lit most of the time, with spells of stuttering. */
-  private flickerLamps(time: number): void {
+  /** Water moves in steps, by swapping each tile for the next drawing of itself. */
+  private animateWater(time: number): void {
+    const phase = Math.floor(time / WATER_STEP_MS) % WATER_PHASES;
+    if (phase === this.waterPhase) return;
+    this.waterPhase = phase;
+    for (const [tx, ty] of this.waterTiles) this.refreshTile(tx, ty);
+  }
+
+  /** Faulty lamps stay lit most of the time, with spells of stuttering. Campfires dance. */
+  private animateLights(time: number): void {
     for (const { prop, image, lights } of this.props.values()) {
-      if (!prop.flickers) continue;
+      if (prop.kind === 'campfire') {
+        const step = Math.floor(time / 110) + prop.id;
+        image.setTexture(campfireTexture(step));
+        for (const light of lights) light.setAlpha(0.8 + (hash(step, prop.id, 3) % 5) * 0.05);
+      }
+      if (prop.kind !== 'lamp') continue;
       const stuttering = hash(Math.floor(time / 1300), prop.id, 1) % 5 < 2;
-      const on = !stuttering || hash(Math.floor(time / 70), prop.id, 2) % 2 === 0;
-      image.setTexture(on ? LAMP_ON : LAMP_OFF);
+      const powered = !prop.flickers || !stuttering || hash(Math.floor(time / 70), prop.id, 2) % 2 === 0;
+      const on = prop.on && powered;
+      const texture = on ? LAMP_ON : LAMP_OFF;
+      if (image.texture.key !== texture) image.setTexture(texture);
       for (const light of lights) light.setVisible(on);
     }
   }
@@ -268,7 +442,7 @@ export class GameScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, fitZoom);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off(Phaser.Scale.Events.RESIZE, fitZoom));
     camera.setBounds(0, 0, width * TILE_SIZE, height * TILE_SIZE);
-    camera.startFollow(this.body, true, 0.15, 0.15);
+    camera.startFollow(this.player.body, true, 0.15, 0.15);
   }
 
   /** Puts the seed in the HUD and the URL, so that a map can be reloaded or shared. */
@@ -277,6 +451,21 @@ export class GameScene extends Phaser.Scene {
     const url = new URL(location.href);
     url.searchParams.set('seed', String(seed));
     history.replaceState(null, '', url);
+  }
+}
+
+/** Creates views for new things and destroys the views of things that have gone. */
+function syncViews<T extends { id: number }, V extends { destroy(): void }>(
+  views: Map<number, V>,
+  things: T[],
+  create: (thing: T) => V,
+): void {
+  const ids = new Set(things.map((thing) => thing.id));
+  for (const thing of things) if (!views.has(thing.id)) views.set(thing.id, create(thing));
+  for (const [id, view] of views) {
+    if (ids.has(id)) continue;
+    view.destroy();
+    views.delete(id);
   }
 }
 

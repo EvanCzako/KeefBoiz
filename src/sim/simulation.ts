@@ -1,5 +1,18 @@
 import { generateMap } from './generate';
+import {
+  bumpedIntoSomething,
+  frighten,
+  NPC_HITBOX,
+  NPC_PANIC_SPEED,
+  NPC_WALK_SPEED,
+  spawnVillagers,
+  think,
+  type Npc,
+} from './npcs';
+import { createRng, type Rng } from './rng';
 import { PROP_TYPES, type Prop, type PropKind } from './props';
+import { healthy, stepSickness, type Sickness } from './sickness';
+import { BLAST, GAS, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
 import { Tile, TILE_SIZE, type World } from './world';
 
 // The game rules. Nothing in src/sim may import Phaser or touch the DOM: that
@@ -9,13 +22,14 @@ export const TICK_RATE = 60;
 const DT = 1 / TICK_RATE;
 
 const PLAYER_SPEED = 110; // px/s
-const PLAYER_HALF = 5; // half the collision box, px
+const BODY_HALF = 5; // half the collision box of players and npcs, px
 const MUZZLE_DISTANCE = 8;
-const DOOR_REACH = 24; // from the player's centre to the door's, px
-const FIRE_COOLDOWN_TICKS = 7;
-const BULLET_SPEED = 380;
-const BULLET_LIFE_TICKS = 70;
-const BULLET_DAMAGE = 1;
+const REACH = 24; // from the player's centre to the middle of the thing they're using, px
+const RETCHING_SPEED = 0.3; // how fast players can still shuffle along, as a fraction
+const QUEASY_NPC_SPEED = 0.6;
+const GRENADE_FRICTION = 0.965; // speed kept each tick
+const GRENADE_BOUNCE = 0.5; // speed kept on hitting a wall
+const SCARE_RANGE = 3; // how far explosions frighten npcs, in blast radii
 const BULLET_SUBSTEPS = 3;
 
 /** Everything a player can do in one tick. Plain data, so it can be sent over a network. */
@@ -24,7 +38,9 @@ export interface PlayerInput {
   moveY: number; // -1..1
   aim: number; // radians
   fire: boolean;
-  interact: boolean; // true only on the tick the key was pressed, not while held
+  // These two are true only on the tick the key was pressed, not while held.
+  interact: boolean;
+  switchWeapon: boolean;
 }
 
 export interface Player {
@@ -32,12 +48,16 @@ export interface Player {
   x: number;
   y: number;
   aim: number;
+  weapon: WeaponKind;
   cooldown: number;
+  sickness: Sickness;
 }
 
+/** Anything fired from a weapon, rockets included. */
 export interface Bullet {
   id: number;
   ownerId: number;
+  weapon: WeaponKind;
   x: number;
   y: number;
   vx: number;
@@ -46,14 +66,46 @@ export interface Bullet {
   lastPropId: number; // so that passing through a bush damages it only once
 }
 
+/** A fish, thrown and waiting to go off. */
+export interface Grenade {
+  id: number;
+  x: number;
+  y: number;
+  vx: number; // px per tick
+  vy: number;
+  ticksLeft: number;
+}
+
+export interface GasCloud {
+  id: number;
+  x: number;
+  y: number;
+  ticksLeft: number;
+}
+
+/** Clouds billow out quickly, then hold their size until they've gone. */
+export function gasRadius({ ticksLeft }: GasCloud): number {
+  const grown = Math.min(1, (GAS.lifeTicks - ticksLeft) / GAS.growTicks);
+  return GAS.radius * (0.35 + 0.65 * (1 - (1 - grown) ** 2));
+}
+
 /** Things that happened during a tick, for rendering, sound and (later) networking. */
 export type SimEvent =
-  | { type: 'shot'; playerId: number; x: number; y: number; angle: number }
+  | { type: 'shot'; weapon: WeaponKind; playerId: number; x: number; y: number; angle: number }
+  | { type: 'npcHurt' | 'npcDied'; id: number; x: number; y: number }
+  | { type: 'gasReleased'; x: number; y: number }
+  /** `facing` is in radians. */
+  | { type: 'vomited'; x: number; y: number; facing: number }
+  | { type: 'explosion'; x: number; y: number }
+  | { type: 'lampToggled'; id: number }
   | { type: 'bulletHit'; x: number; y: number; tile: Tile }
   | { type: 'tileDamaged'; tx: number; ty: number; tile: Tile }
   | { type: 'tileDestroyed'; tx: number; ty: number; tile: Tile }
   | { type: 'propDamaged' | 'propDestroyed'; id: number; kind: PropKind; x: number; y: number }
   | { type: 'doorToggled'; tx: number; ty: number };
+
+/** Something a player can use with the interact key. */
+export type Interactable = { type: 'door'; tx: number; ty: number } | { type: 'lamp'; prop: Prop };
 
 interface Box {
   left: number;
@@ -67,20 +119,27 @@ const toTile = (px: number) => Math.floor(px / TILE_SIZE);
 export class Simulation {
   readonly world: World;
   readonly players: Player[] = [];
+  npcs: Npc[] = [];
   bullets: Bullet[] = [];
+  grenades: Grenade[] = [];
+  gasClouds: GasCloud[] = [];
   tick = 0;
 
   private readonly spawn: { x: number; y: number };
   private nextId = 1;
+  /** For npc behaviour. Separate from map generation, which has its own. */
+  private readonly rng: Rng;
 
   constructor(readonly seed: number) {
-    const { world, spawn } = generateMap(seed);
+    const { world, spawn, layout } = generateMap(seed);
     this.world = world;
     this.spawn = { x: (spawn.tx + 0.5) * TILE_SIZE, y: (spawn.ty + 0.5) * TILE_SIZE };
+    this.rng = createRng(seed ^ 0x5eed);
+    this.npcs = spawnVillagers(world, this.rng, layout.clearings, spawn, () => this.nextId++);
   }
 
   addPlayer(): Player {
-    const player: Player = { id: this.nextId++, ...this.spawn, aim: 0, cooldown: 0 };
+    const player: Player = { id: this.nextId++, ...this.spawn, aim: 0, weapon: WEAPON_ORDER[0], cooldown: 0, sickness: healthy() };
     this.players.push(player);
     return player;
   }
@@ -90,6 +149,9 @@ export class Simulation {
     const events: SimEvent[] = [];
     this.tick++;
     for (const player of this.players) this.stepPlayer(player, inputs.get(player.id), events);
+    this.stepGas(events);
+    for (const npc of this.npcs) this.stepNpc(npc);
+    this.grenades = this.grenades.filter((grenade) => this.stepGrenade(grenade, events));
     this.bullets = this.bullets.filter((bullet) => this.stepBullet(bullet, events));
     return events;
   }
@@ -99,60 +161,150 @@ export class Simulation {
     if (!input) return;
 
     // Normalise so that diagonals aren't faster.
-    const scale = (PLAYER_SPEED * DT) / Math.max(1, Math.hypot(input.moveX, input.moveY));
-    this.movePlayer(player, input.moveX * scale, input.moveY * scale);
-    if (input.interact) this.toggleDoor(player, events);
+    const retching = player.sickness.retchTicks > 0;
+    const speed = PLAYER_SPEED * (retching ? RETCHING_SPEED : 1);
+    const scale = (speed * DT) / Math.max(1, Math.hypot(input.moveX, input.moveY));
+    this.moveBody(player, input.moveX * scale, input.moveY * scale);
+    if (input.interact) this.interact(player, events);
+    if (input.switchWeapon) {
+      player.weapon = WEAPON_ORDER[(WEAPON_ORDER.indexOf(player.weapon) + 1) % WEAPON_ORDER.length];
+    }
     player.aim = input.aim;
 
-    if (input.fire && player.cooldown === 0) {
-      player.cooldown = FIRE_COOLDOWN_TICKS;
+    if (input.fire && player.cooldown === 0 && !retching) {
+      const weapon = WEAPONS[player.weapon];
+      player.cooldown = weapon.cooldownTicks;
       const dx = Math.cos(input.aim);
       const dy = Math.sin(input.aim);
+      if (weapon.thrown) {
+        // From the player's own position, which is never inside a wall.
+        const { x, y } = player;
+        const speed = weapon.speed * DT;
+        this.grenades.push({ id: this.nextId++, x, y, vx: dx * speed, vy: dy * speed, ticksLeft: weapon.lifeTicks });
+        events.push({ type: 'shot', weapon: player.weapon, playerId: player.id, x, y, angle: input.aim });
+        return;
+      }
       const x = player.x + dx * MUZZLE_DISTANCE;
       const y = player.y + dy * MUZZLE_DISTANCE;
       this.bullets.push({
         id: this.nextId++,
         ownerId: player.id,
+        weapon: player.weapon,
         x,
         y,
-        vx: dx * BULLET_SPEED,
-        vy: dy * BULLET_SPEED,
-        life: BULLET_LIFE_TICKS,
+        vx: dx * weapon.speed,
+        vy: dy * weapon.speed,
+        life: weapon.lifeTicks,
         lastPropId: 0,
       });
-      events.push({ type: 'shot', playerId: player.id, x, y, angle: input.aim });
+      events.push({ type: 'shot', weapon: player.weapon, playerId: player.id, x, y, angle: input.aim });
     }
   }
 
-  /** Moves one axis at a time, so that players slide along walls. */
-  private movePlayer(player: Player, dx: number, dy: number): void {
-    player.x += dx;
-    for (const box of this.obstaclesAt(player.x, player.y)) {
-      if (dx > 0) player.x = Math.min(player.x, box.left - PLAYER_HALF);
-      if (dx < 0) player.x = Math.max(player.x, box.right + PLAYER_HALF);
+  /** Makes anyone in a cloud ill, and moves along the illness of anyone who has been. */
+  private stepGas(events: SimEvent[]): void {
+    this.gasClouds = this.gasClouds.filter((cloud) => --cloud.ticksLeft > 0);
+    const cloudAt = ({ x, y }: { x: number; y: number }) =>
+      this.gasClouds.find((cloud) => Math.hypot(cloud.x - x, cloud.y - y) <= gasRadius(cloud));
+
+    for (const player of this.players) {
+      const { vomited } = stepSickness(player.sickness, cloudAt(player) !== undefined, this.rng);
+      if (vomited) events.push({ type: 'vomited', x: player.x, y: player.y, facing: player.aim });
     }
-    player.y += dy;
-    for (const box of this.obstaclesAt(player.x, player.y)) {
-      if (dy > 0) player.y = Math.min(player.y, box.top - PLAYER_HALF);
-      if (dy < 0) player.y = Math.max(player.y, box.bottom + PLAYER_HALF);
+    for (const npc of this.npcs) {
+      const cloud = cloudAt(npc);
+      const { vomited, hurt } = stepSickness(npc.sickness, cloud !== undefined, this.rng);
+      if (vomited) events.push({ type: 'vomited', x: npc.x, y: npc.y, facing: npc.facing });
+      if (cloud && npc.panicTicks === 0) frighten(npc, cloud.x, cloud.y);
+      if (hurt) {
+        // Out of the cloud already? Then keep running the same way.
+        const from = cloud ?? { x: npc.x - Math.cos(npc.fleeAngle), y: npc.y - Math.sin(npc.fleeAngle) };
+        this.damageNpc(npc, 1, from.x, from.y, events);
+      }
     }
   }
 
-  /** The door this player would open or close by interacting, if one is in reach. */
-  doorInReach(player: Player): { tx: number; ty: number } | null {
-    let nearest = null;
-    let nearestDistance = DOOR_REACH;
-    const reachTiles = Math.ceil(DOOR_REACH / TILE_SIZE);
+  /** Returns whether the grenade is still waiting to go off. */
+  private stepGrenade(grenade: Grenade, events: SimEvent[]): boolean {
+    const blocked = (x: number, y: number) => {
+      const tx = toTile(x);
+      const ty = toTile(y);
+      // Fish go straight through glass.
+      if (this.world.get(tx, ty) === Tile.Window) this.damageTile(tx, ty, 99, events);
+      const prop = this.propTouching({ x, y });
+      return this.world.isSolid(tx, ty) || (prop !== undefined && PROP_TYPES[prop.kind].solid);
+    };
+    // One axis at a time, to know which way to bounce.
+    if (blocked(grenade.x + grenade.vx, grenade.y)) grenade.vx *= -GRENADE_BOUNCE;
+    else grenade.x += grenade.vx;
+    if (blocked(grenade.x, grenade.y + grenade.vy)) grenade.vy *= -GRENADE_BOUNCE;
+    else grenade.y += grenade.vy;
+    grenade.vx *= GRENADE_FRICTION;
+    grenade.vy *= GRENADE_FRICTION;
+
+    if (--grenade.ticksLeft > 0) return true;
+    const { x, y } = grenade;
+    this.gasClouds.push({ id: this.nextId++, x, y, ticksLeft: GAS.lifeTicks });
+    events.push({ type: 'gasReleased', x, y });
+    return false;
+  }
+
+  private stepNpc(npc: Npc): void {
+    if (npc.sickness.retchTicks > 0) return; // too busy
+    think(npc, this.rng);
+    if (npc.moveX === 0 && npc.moveY === 0) return;
+    const health = npc.sickness.nauseaTicks > 0 ? QUEASY_NPC_SPEED : 1;
+    const distance = (npc.panicTicks > 0 ? NPC_PANIC_SPEED : NPC_WALK_SPEED) * health * DT;
+    const { x, y } = npc;
+    this.moveBody(npc, npc.moveX * distance, npc.moveY * distance);
+    if (Math.hypot(npc.x - x, npc.y - y) < distance * 0.7) bumpedIntoSomething(npc, this.rng);
+  }
+
+  private damageNpc(npc: Npc, amount: number, fromX: number, fromY: number, events: SimEvent[]): void {
+    npc.hp -= amount;
+    if (npc.hp > 0) {
+      frighten(npc, fromX, fromY);
+    } else {
+      this.npcs = this.npcs.filter((other) => other !== npc);
+    }
+    events.push({ type: npc.hp > 0 ? 'npcHurt' : 'npcDied', id: npc.id, x: npc.x, y: npc.y });
+  }
+
+  /** Moves one axis at a time, so that players and npcs slide along walls. */
+  private moveBody(body: { x: number; y: number }, dx: number, dy: number): void {
+    body.x += dx;
+    for (const box of this.obstaclesAt(body.x, body.y)) {
+      if (dx > 0) body.x = Math.min(body.x, box.left - BODY_HALF);
+      if (dx < 0) body.x = Math.max(body.x, box.right + BODY_HALF);
+    }
+    body.y += dy;
+    for (const box of this.obstaclesAt(body.x, body.y)) {
+      if (dy > 0) body.y = Math.min(body.y, box.top - BODY_HALF);
+      if (dy < 0) body.y = Math.max(body.y, box.bottom + BODY_HALF);
+    }
+  }
+
+  /** The nearest thing this player could use, if any is in reach. */
+  interactableInReach(player: Player): Interactable | null {
+    let nearest: Interactable | null = null;
+    let nearestDistance = REACH;
+    const reachTiles = Math.ceil(REACH / TILE_SIZE);
     const px = toTile(player.x);
     const py = toTile(player.y);
     for (let ty = py - reachTiles; ty <= py + reachTiles; ty++) {
       for (let tx = px - reachTiles; tx <= px + reachTiles; tx++) {
-        const tile = this.world.get(tx, ty);
-        if (tile !== Tile.Door && tile !== Tile.DoorOpen) continue;
         const distance = Math.hypot((tx + 0.5) * TILE_SIZE - player.x, (ty + 0.5) * TILE_SIZE - player.y);
-        if (distance > nearestDistance || this.isDoorBlocked(tx, ty)) continue;
+        if (distance > nearestDistance) continue;
+        const tile = this.world.get(tx, ty);
+        const prop = this.world.propAt(tx, ty);
+        if ((tile === Tile.Door || tile === Tile.DoorOpen) && !this.isDoorBlocked(tx, ty)) {
+          nearest = { type: 'door', tx, ty };
+        } else if (prop?.kind === 'lamp') {
+          nearest = { type: 'lamp', prop };
+        } else {
+          continue;
+        }
         nearestDistance = distance;
-        nearest = { tx, ty };
       }
     }
     return nearest;
@@ -160,21 +312,26 @@ export class Simulation {
 
   /** A door can't close on anyone standing in the doorway. */
   private isDoorBlocked(tx: number, ty: number): boolean {
-    return this.players.some((p) => this.tilesUnder(p.x, p.y).some(([x, y]) => x === tx && y === ty));
+    return [...this.players, ...this.npcs].some((p) => this.tilesUnder(p.x, p.y).some(([x, y]) => x === tx && y === ty));
   }
 
-  private toggleDoor(player: Player, events: SimEvent[]): void {
-    const door = this.doorInReach(player);
-    if (!door) return;
-    this.world.toggleDoor(door.tx, door.ty);
-    events.push({ type: 'doorToggled', ...door });
+  private interact(player: Player, events: SimEvent[]): void {
+    const target = this.interactableInReach(player);
+    if (target?.type === 'door') {
+      const { tx, ty } = target;
+      this.world.toggleDoor(tx, ty);
+      events.push({ type: 'doorToggled', tx, ty });
+    } else if (target?.type === 'lamp') {
+      target.prop.on = !target.prop.on;
+      events.push({ type: 'lampToggled', id: target.prop.id });
+    }
   }
 
-  /** Every solid tile and prop that a player at this position would overlap. */
+  /** Every impassable tile and prop that a player or npc at this position would overlap. */
   private obstaclesAt(x: number, y: number): Box[] {
     const boxes: Box[] = [];
     for (const [tx, ty] of this.tilesUnder(x, y)) {
-      if (this.world.isSolid(tx, ty)) {
+      if (this.world.blocksPlayers(tx, ty)) {
         const left = tx * TILE_SIZE;
         const top = ty * TILE_SIZE;
         boxes.push({ left, top, right: left + TILE_SIZE, bottom: top + TILE_SIZE });
@@ -183,10 +340,10 @@ export class Simulation {
       if (!prop || !PROP_TYPES[prop.kind].solid) continue;
       const box = propBox(prop);
       const overlaps =
-        x + PLAYER_HALF > box.left &&
-        x - PLAYER_HALF < box.right &&
-        y + PLAYER_HALF > box.top &&
-        y - PLAYER_HALF < box.bottom;
+        x + BODY_HALF > box.left &&
+        x - BODY_HALF < box.right &&
+        y + BODY_HALF > box.top &&
+        y - BODY_HALF < box.bottom;
       if (overlaps) boxes.push(box);
     }
     return boxes;
@@ -196,10 +353,10 @@ export class Simulation {
   private tilesUnder(x: number, y: number): [number, number][] {
     const tiles: [number, number][] = [];
     // The far edges are exclusive: touching a wall isn't overlapping it.
-    const right = Math.ceil((x + PLAYER_HALF) / TILE_SIZE) - 1;
-    const bottom = Math.ceil((y + PLAYER_HALF) / TILE_SIZE) - 1;
-    for (let ty = toTile(y - PLAYER_HALF); ty <= bottom; ty++) {
-      for (let tx = toTile(x - PLAYER_HALF); tx <= right; tx++) {
+    const right = Math.ceil((x + BODY_HALF) / TILE_SIZE) - 1;
+    const bottom = Math.ceil((y + BODY_HALF) / TILE_SIZE) - 1;
+    for (let ty = toTile(y - BODY_HALF); ty <= bottom; ty++) {
+      for (let tx = toTile(x - BODY_HALF); tx <= right; tx++) {
         tiles.push([tx, ty]);
       }
     }
@@ -208,44 +365,97 @@ export class Simulation {
 
   /** Returns whether the bullet is still flying. */
   private stepBullet(bullet: Bullet, events: SimEvent[]): boolean {
+    const { explosive } = WEAPONS[bullet.weapon];
     // In small steps, so that bullets can't jump over a thin prop.
     for (let i = 0; i < BULLET_SUBSTEPS; i++) {
       bullet.x += (bullet.vx * DT) / BULLET_SUBSTEPS;
       bullet.y += (bullet.vy * DT) / BULLET_SUBSTEPS;
-      if (this.bulletHitsTile(bullet, events) || this.bulletHitsProp(bullet, events)) return false;
+      const npc = this.npcTouching(bullet);
+      if (explosive) {
+        const prop = this.propTouching(bullet);
+        const blocked = prop !== undefined && PROP_TYPES[prop.kind].solid;
+        if (npc || blocked || this.world.isSolid(toTile(bullet.x), toTile(bullet.y))) {
+          this.explode(bullet.x, bullet.y, events);
+          return false;
+        }
+      } else if (this.bulletHitsTile(bullet, events) || this.bulletHitsProp(bullet, events)) {
+        return false;
+      } else if (npc) {
+        // They run from where the shot came from.
+        const { damage } = WEAPONS[bullet.weapon];
+        this.damageNpc(npc, damage, bullet.x - bullet.vx, bullet.y - bullet.vy, events);
+        return false;
+      }
     }
-    return --bullet.life > 0;
+    if (--bullet.life > 0) return true;
+    if (explosive) this.explode(bullet.x, bullet.y, events);
+    return false;
+  }
+
+  private npcTouching({ x, y }: Bullet): Npc | undefined {
+    const { halfWidth, above, below } = NPC_HITBOX;
+    return this.npcs.find((n) => Math.abs(x - n.x) <= halfWidth && y >= n.y - above && y <= n.y + below);
+  }
+
+  /** Damages everything in range. Walls don't shield what's behind them. */
+  private explode(x: number, y: number, events: SimEvent[]): void {
+    events.push({ type: 'explosion', x, y });
+    const damageAt = (distance: number) => (distance <= BLAST.coreRadius ? BLAST.coreDamage : BLAST.damage);
+    for (const npc of this.npcs) {
+      const distance = Math.hypot(npc.x - x, npc.y - y);
+      if (distance <= BLAST.radius) this.damageNpc(npc, damageAt(distance), x, y, events);
+      else if (distance <= BLAST.radius * SCARE_RANGE) frighten(npc, x, y);
+    }
+    for (let ty = toTile(y - BLAST.radius); ty <= toTile(y + BLAST.radius); ty++) {
+      for (let tx = toTile(x - BLAST.radius); tx <= toTile(x + BLAST.radius); tx++) {
+        const centreX = (tx + 0.5) * TILE_SIZE;
+        const centreY = (ty + 0.5) * TILE_SIZE;
+        const distance = Math.hypot(centreX - x, centreY - y);
+        if (distance > BLAST.radius) continue;
+        const damage = damageAt(distance);
+        this.damageTile(tx, ty, damage, events);
+        const prop = this.world.propAt(tx, ty);
+        if (prop) this.damageProp(prop, damage, centreX, centreY, events);
+      }
+    }
+  }
+
+  private damageTile(tx: number, ty: number, amount: number, events: SimEvent[]): void {
+    const tile = this.world.get(tx, ty);
+    const result = this.world.damage(tx, ty, amount);
+    if (result === 'damaged') events.push({ type: 'tileDamaged', tx, ty, tile });
+    if (result === 'destroyed') events.push({ type: 'tileDestroyed', tx, ty, tile });
+  }
+
+  /** `x` and `y` are where the debris should come from. */
+  private damageProp(prop: Prop, amount: number, x: number, y: number, events: SimEvent[]): void {
+    const destroyed = this.world.damageProp(prop, amount) === 'destroyed';
+    events.push({ type: destroyed ? 'propDestroyed' : 'propDamaged', id: prop.id, kind: prop.kind, x, y });
   }
 
   private bulletHitsTile(bullet: Bullet, events: SimEvent[]): boolean {
     const tx = toTile(bullet.x);
     const ty = toTile(bullet.y);
     if (!this.world.isSolid(tx, ty)) return false;
-    const tile = this.world.get(tx, ty);
-    events.push({ type: 'bulletHit', x: bullet.x, y: bullet.y, tile });
-    const result = this.world.damage(tx, ty, BULLET_DAMAGE);
-    if (result === 'damaged') events.push({ type: 'tileDamaged', tx, ty, tile });
-    if (result === 'destroyed') events.push({ type: 'tileDestroyed', tx, ty, tile });
+    events.push({ type: 'bulletHit', x: bullet.x, y: bullet.y, tile: this.world.get(tx, ty) });
+    this.damageTile(tx, ty, WEAPONS[bullet.weapon].damage, events);
     return true;
   }
 
   /** Returns whether the prop stopped the bullet. */
   private bulletHitsProp(bullet: Bullet, events: SimEvent[]): boolean {
-    const prop = this.world.propAt(toTile(bullet.x), toTile(bullet.y));
+    const prop = this.propTouching(bullet);
     if (!prop || prop.id === bullet.lastPropId) return false;
-    const box = propBox(prop);
-    if (bullet.x < box.left || bullet.x > box.right || bullet.y < box.top || bullet.y > box.bottom) return false;
-
     bullet.lastPropId = prop.id;
-    const destroyed = this.world.damageProp(prop, BULLET_DAMAGE) === 'destroyed';
-    events.push({
-      type: destroyed ? 'propDestroyed' : 'propDamaged',
-      id: prop.id,
-      kind: prop.kind,
-      x: bullet.x,
-      y: bullet.y,
-    });
+    this.damageProp(prop, WEAPONS[bullet.weapon].damage, bullet.x, bullet.y, events);
     return PROP_TYPES[prop.kind].solid;
+  }
+
+  private propTouching({ x, y }: { x: number; y: number }): Prop | undefined {
+    const prop = this.world.propAt(toTile(x), toTile(y));
+    if (!prop) return undefined;
+    const box = propBox(prop);
+    return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom ? prop : undefined;
   }
 }
 

@@ -11,17 +11,24 @@ const CAN_COLORS = [
 
 export const LAMP_ON = 'lamp-on';
 export const LAMP_OFF = 'lamp-off';
+export const CAMPFIRE_FRAMES = 4;
+export const campfireTexture = (frame: number) => `campfire-${frame % CAMPFIRE_FRAMES}`;
 
 export const PROP_DEBRIS_COLORS: Record<PropKind, string> = {
   trashCan: '#a3a9b6',
   lamp: '#ffe08a',
   bush: '#5f9a4c',
+  crate: '#c08d54',
+  well: '#959bb0',
+  campfire: '#ff9a3c',
 };
 
 /** The texture for a prop, given a random number that picks among its looks. */
 export function propTexture(kind: PropKind, random: number): string {
   if (kind === 'lamp') return LAMP_ON;
   if (kind === 'bush') return `bush-${random % BUSH_VARIANTS}`;
+  if (kind === 'campfire') return campfireTexture(0);
+  if (kind === 'crate' || kind === 'well') return kind;
   return `trashCan-${random % CAN_COLORS.length}`;
 }
 
@@ -35,6 +42,14 @@ interface Art {
 export const PROP_ART: Art[] = [
   { key: LAMP_ON, width: 12, height: 40, paint: (ctx) => drawLamp(ctx, true) },
   { key: LAMP_OFF, width: 12, height: 40, paint: (ctx) => drawLamp(ctx, false) },
+  { key: 'crate', width: 14, height: 16, paint: drawCrate },
+  { key: 'well', width: 18, height: 26, paint: drawWell },
+  ...Array.from({ length: CAMPFIRE_FRAMES }, (_, i) => ({
+    key: campfireTexture(i),
+    width: 14,
+    height: 18,
+    paint: (ctx: CanvasRenderingContext2D) => drawCampfire(ctx, i),
+  })),
   { key: 'light-pool', width: 112, height: 80, paint: (ctx) => drawLight(ctx, 112, 80, 0.3) },
   { key: 'light-halo', width: 30, height: 30, paint: (ctx) => drawLight(ctx, 30, 30, 0.45) },
   ...CAN_COLORS.map((colors, i) => ({
@@ -70,6 +85,103 @@ function drawTrashCan(ctx: CanvasRenderingContext2D, colors: Record<string, stri
     '..oddddddddo..',
     '...oooooooo...',
   ]);
+}
+
+function drawCrate(ctx: CanvasRenderingContext2D): void {
+  drawPixels(ctx, { o: OUTLINE, L: '#d9a566', l: '#b9834b', d: '#8a5c33', k: '#6b4527' }, [
+    '.oooooooooooo.',
+    'oLLLLLLLLLLLLo',
+    'oLlllllllllldo',
+    'oLlddddddddldo',
+    'oLlllllllllldo',
+    'oddddddddddddo',
+    'oooooooooooooo',
+    'oLllLllllLlldo',
+    'oLllkLlllkLldo',
+    'oLllkkLllkkldo',
+    'odddddddddddko',
+    'oLllkkLllkkldo',
+    'oLllkLlllkLldo',
+    'oLllLllllLlldo',
+    'odddkkkkkkkkko',
+    '.oooooooooooo.',
+  ]);
+}
+
+function drawWell(ctx: CanvasRenderingContext2D): void {
+  const colors = {
+    o: OUTLINE,
+    R: '#c0614f', // roof: light, main, shaded
+    r: '#96433b',
+    n: '#6d2f2e',
+    w: '#8a5c33', // posts
+    v: '#5f3e25',
+    L: '#a2a8bd', // stone: light, main, shaded
+    l: '#73788c',
+    d: '#4d5165',
+    b: '#1d4a68', // water
+    c: '#6fb3cc',
+    y: '#d8c08a', // rope
+  };
+  drawPixels(ctx, colors, [
+    '.....oooooooo.....',
+    '...ooRRRRRRrroo...',
+    '..oRRRRRRrrrrrno..',
+    '.oRRRRRrrrrrrrnno.',
+    'oRRRRrrrrrrrrrnnno',
+    'onnnnnnnnnnnnnnnno',
+    'oooooooooooooooooo',
+    '..owo...yy...ovo..',
+    '..owo...yy...ovo..',
+    '..owo...yy...ovo..',
+    '..owo...yy...ovo..',
+    '..owooooyyoooovo..',
+    '.oLwLLLoyyoLLLvLo.',
+    'oLLoooooyyoooooldo',
+    'oLobbbbbyybbbbbodo',
+    'oLobccbbyybbccbodo',
+    'oLLobbbbbbbbbboldo',
+    'olLLoooooooooolldo',
+    'oLLLLlLLLLllLLlldo',
+    'oolllollllollllddo',
+    'oLLollLLLollLLodlo',
+    'oLlollLllollLlodlo',
+    'ollollllldlldloddo',
+    '.ollldollldollldo.',
+    '..oddddddddddddo..',
+    '...oooooooooooo...',
+  ]);
+}
+
+function drawCampfire(ctx: CanvasRenderingContext2D, frame: number): void {
+  const fill = (color: string, x: number, y: number, width = 1, height = 1) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, width, height);
+  };
+  // A ring of stones with crossed logs
+  fill(OUTLINE, 1, 11, 12, 6);
+  fill(OUTLINE, 3, 10, 8, 8);
+  fill('#2a1a18', 3, 12, 8, 3);
+  for (const [x, y] of [[2, 12], [2, 14], [4, 15], [7, 15], [10, 14], [10, 12]]) {
+    fill('#73788c', x, y, 2, 2);
+    fill('#a2a8bd', x, y);
+  }
+  fill('#6b4527', 4, 13, 6, 1);
+  fill('#8a5c33', 5, 12, 4, 1);
+
+  // Flames: columns whose heights change each frame
+  const heights = [
+    [2, 5, 8, 10, 7, 4],
+    [4, 6, 10, 8, 6, 2],
+    [3, 7, 9, 11, 5, 3],
+    [2, 6, 11, 9, 8, 4],
+  ][frame % CAMPFIRE_FRAMES];
+  heights.forEach((height, i) => {
+    const x = 4 + i;
+    fill('#e2542f', x, 13 - height, 1, height);
+    fill('#ff9a3c', x, 13 - Math.floor(height * 0.75), 1, Math.floor(height * 0.75));
+    fill('#ffe58a', x, 13 - Math.floor(height * 0.4), 1, Math.floor(height * 0.4));
+  });
 }
 
 function drawLamp(ctx: CanvasRenderingContext2D, on: boolean): void {
