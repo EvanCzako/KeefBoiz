@@ -1,0 +1,486 @@
+import { createRng, type Rng } from '../sim/rng';
+import { MAX_HP, Tile, TILE_SIZE, type World } from '../sim/world';
+
+// Placeholder tile art, drawn in code. Everything here is cosmetic: which look
+// a tile gets depends only on its position and the map seed, never on game state
+// that the simulation would have to know about.
+
+const S = TILE_SIZE;
+const FACE_HEIGHT = 6; // the front of a wall, visible when the tile below is open
+const DAMAGE_STAGES = 3;
+const DETAILS = 6; // random drawings of each style
+const PATCH_SIZE = 5; // rough width, in tiles, of a patch of one style
+
+const FLOOR = '#231d2b';
+const FLOOR_SHADOW = '#17121d';
+const OUTLINE = '#0f0b14';
+
+/** Solid tiles, in tileset order. */
+export const WALL_TILES = [
+  Tile.Dirt,
+  Tile.Stone,
+  Tile.Bedrock,
+  Tile.Brick,
+  Tile.Window,
+  Tile.Door,
+] as const;
+type WallTile = (typeof WALL_TILES)[number];
+
+interface Colors {
+  top: string;
+  light: string;
+  dark: string;
+  face: string;
+  faceDark: string;
+}
+
+export const PALETTE: Record<WallTile, Colors> = {
+  [Tile.Dirt]: { top: '#8a5a3c', light: '#b07c52', dark: '#6f4731', face: '#573627', faceDark: '#43291f' },
+  [Tile.Stone]: { top: '#73788c', light: '#a2a8bd', dark: '#5b5f74', face: '#454859', faceDark: '#343645' },
+  [Tile.Bedrock]: { top: '#4d3f78', light: '#7664ae', dark: '#3b2f5e', face: '#2c2347', faceDark: '#201935' },
+  [Tile.Brick]: { top: '#a3483f', light: '#c96e5f', dark: '#7d332f', face: '#6b2a2a', faceDark: '#521f22' },
+  [Tile.Window]: { top: '#a3483f', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
+  [Tile.Door]: { top: '#c98d3f', light: '#e6b05c', dark: '#8a5a24', face: '#a06c2c', faceDark: '#7a501f' },
+};
+
+/** Looks for each material. Repeats make a look more common. */
+const STYLES = {
+  [Tile.Dirt]: ['plain', 'plain', 'loam', 'pebbles', 'roots'],
+  [Tile.Stone]: ['plain', 'plain', 'strata', 'moss'],
+  [Tile.Bedrock]: ['plain', 'crystal'],
+  [Tile.Brick]: ['brick', 'brick', 'worn'],
+  // Picked by which way the wall runs, not at random: see runsNorthSouth().
+  [Tile.Window]: ['window', 'sideWindow'],
+  [Tile.Door]: ['door', 'sideDoor'],
+} as const satisfies Record<WallTile, readonly string[]>;
+type Style = (typeof STYLES)[WallTile][number];
+
+// Which sides of a wall are open.
+const N = 1;
+const E = 2;
+const SOUTH = 4;
+const W = 8;
+const SIDES = 16;
+
+// Frame order: floors, wood floors, open door, then for every wall look each
+// damage stage and each combination of open sides.
+const FLOOR_VARIANTS = 8;
+const WOOD_VARIANTS = 4;
+const FIRST_WOOD = FLOOR_VARIANTS * 2; // x2: with and without a wall's shadow
+const DOOR_OPEN_FRAME = FIRST_WOOD + WOOD_VARIANTS * 2;
+const FIRST_WALL = DOOR_OPEN_FRAME + 4; // two directions, with and without shadow
+const FRAMES_PER_LOOK = DAMAGE_STAGES * SIDES;
+
+const firstFrame = {} as Record<WallTile, number>;
+let frameCount = FIRST_WALL;
+for (const tile of WALL_TILES) {
+  firstFrame[tile] = frameCount;
+  frameCount += STYLES[tile].length * DETAILS * FRAMES_PER_LOOK;
+}
+
+export const TILESET_FRAMES = frameCount;
+const COLUMNS = 64;
+export const TILESET_WIDTH = COLUMNS * S;
+export const TILESET_HEIGHT = Math.ceil(TILESET_FRAMES / COLUMNS) * S;
+
+/** The tileset frame to show at a position, given the tile and its neighbours. */
+export function tileFrame(world: World, tx: number, ty: number, seed: number): number {
+  const tile = world.get(tx, ty);
+  const random = hash(tx, ty, seed);
+  const shadow = world.isSolid(tx, ty - 1) ? 1 : 0;
+  if (tile === Tile.Floor) return (random % FLOOR_VARIANTS) * 2 + shadow;
+  if (tile === Tile.WoodFloor) return FIRST_WOOD + (random % WOOD_VARIANTS) * 2 + shadow;
+  const side = runsNorthSouth(world, tx, ty) ? 1 : 0;
+  if (tile === Tile.DoorOpen) return DOOR_OPEN_FRAME + side * 2 + shadow;
+
+  const directional = tile === Tile.Window || tile === Tile.Door;
+  const style = directional ? side : patch(tx, ty, seed + tile) % STYLES[tile].length;
+  const look = style * DETAILS + (random % DETAILS);
+  const health = MAX_HP[tile] === 0 ? 1 : world.getHp(tx, ty) / MAX_HP[tile];
+  const stage = health === 1 ? 0 : health > 0.5 ? 1 : 2;
+  const open =
+    (world.isSolid(tx, ty - 1) ? 0 : N) |
+    (world.isSolid(tx + 1, ty) ? 0 : E) |
+    (world.isSolid(tx, ty + 1) ? 0 : SOUTH) |
+    (world.isSolid(tx - 1, ty) ? 0 : W);
+  return firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
+}
+
+/**
+ * Whether a door or window is in a building's left or right wall. Those have cave
+ * floor beside them. Broken walls leave wood floor, so this holds up under damage.
+ */
+function runsNorthSouth(world: World, tx: number, ty: number): boolean {
+  return world.get(tx - 1, ty) === Tile.Floor || world.get(tx + 1, ty) === Tile.Floor;
+}
+
+/** Scrambles a position into an unsigned 32-bit number. */
+export function hash(x: number, y: number, seed: number): number {
+  let h = Math.imul(x, 0x1f123bb5) ^ Math.imul(y, 0x5f356495) ^ Math.imul(seed, 0x27d4eb2f);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+  return (h ^ (h >>> 15)) >>> 0;
+}
+
+/**
+ * A random number shared by a blob of neighbouring tiles. Each grid cell holds one
+ * randomly placed point, and a tile belongs to whichever point is nearest.
+ */
+function patch(tx: number, ty: number, seed: number): number {
+  const cellX = Math.floor(tx / PATCH_SIZE);
+  const cellY = Math.floor(ty / PATCH_SIZE);
+  let nearest = 0;
+  let bestDistance = Infinity;
+  for (let cy = cellY - 1; cy <= cellY + 1; cy++) {
+    for (let cx = cellX - 1; cx <= cellX + 1; cx++) {
+      const h = hash(cx, cy, seed);
+      const px = (cx + (h & 0xff) / 256) * PATCH_SIZE;
+      const py = (cy + ((h >>> 8) & 0xff) / 256) * PATCH_SIZE;
+      const distance = (tx - px) ** 2 + (ty - py) ** 2;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        nearest = h >>> 16;
+      }
+    }
+  }
+  return nearest;
+}
+
+/** Fills a rectangle in tile coordinates, clipped to the tile. */
+type Fill = (color: string, x: number, y: number, width?: number, height?: number) => void;
+
+export function drawTileset(ctx: CanvasRenderingContext2D): void {
+  const at = (frame: number): Fill => {
+    const ox = (frame % COLUMNS) * S;
+    const oy = Math.floor(frame / COLUMNS) * S;
+    return (color, x, y, width = 1, height = 1) => {
+      const left = Math.max(0, x);
+      const top = Math.max(0, y);
+      const right = Math.min(S, x + width);
+      const bottom = Math.min(S, y + height);
+      if (right <= left || bottom <= top) return;
+      ctx.fillStyle = color;
+      ctx.fillRect(ox + left, oy + top, right - left, bottom - top);
+    };
+  };
+
+  for (const shadow of [0, 1]) {
+    for (let i = 0; i < FLOOR_VARIANTS; i++) drawFloor(at(i * 2 + shadow), i, shadow === 1);
+    for (let i = 0; i < WOOD_VARIANTS; i++) drawWoodFloor(at(FIRST_WOOD + i * 2 + shadow), i, shadow === 1);
+    drawOpenDoor(at(DOOR_OPEN_FRAME + shadow), shadow === 1);
+    drawOpenSideDoor(at(DOOR_OPEN_FRAME + 2 + shadow), shadow === 1);
+  }
+
+  for (const tile of WALL_TILES) {
+    STYLES[tile].forEach((style, styleIndex) => {
+      for (let detail = 0; detail < DETAILS; detail++) {
+        const look = styleIndex * DETAILS + detail;
+        for (let stage = 0; stage < DAMAGE_STAGES; stage++) {
+          for (let open = 0; open < SIDES; open++) {
+            const frame = firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
+            drawWall(at(frame), tile, style, tile * 1000 + look, stage, open);
+          }
+        }
+      }
+    });
+  }
+}
+
+const int = (rng: Rng, max: number) => Math.floor(rng() * max);
+
+function speckle(fill: Fill, rng: Rng, color: string, count: number): void {
+  for (let i = 0; i < count; i++) fill(color, int(rng, S), int(rng, S), rng() < 0.4 ? 2 : 1);
+}
+
+function drawFloor(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 1);
+  fill(FLOOR, 0, 0, S, S);
+  speckle(fill, rng, '#2b2435', 6);
+  speckle(fill, rng, '#1d1824', 5);
+  if (variant === 0) {
+    for (let i = 0; i < 3; i++) {
+      const x = 2 + int(rng, 11);
+      const y = 5 + int(rng, 8);
+      fill('#1a1521', x, y + 1, 3, 1);
+      fill('#3a3246', x, y, 2, 1);
+    }
+  } else if (variant === 1) {
+    drawCrack(fill, rng, '#18131f', 9);
+  }
+  if (shadow) fill(FLOOR_SHADOW, 0, 0, S, 3);
+}
+
+function drawWoodFloor(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 50);
+  for (let y = 0; y < S; y += 4) {
+    fill(['#4a3428', '#4e372a', '#463125'][int(rng, 3)], 0, y, S, 4);
+    fill('#3a281f', 0, y + 3, S, 1);
+    fill('#3a281f', int(rng, S), y, 1, 3); // a joint between planks
+    fill('#563d2f', int(rng, 12), y + 1, 3, 1); // grain
+  }
+  if (shadow) fill('#2c1e18', 0, 0, S, 3);
+}
+
+const DOOR = PALETTE[Tile.Door];
+const DOOR_FRAME = '#5c3a1c';
+const DOOR_KNOB = '#fff0a8';
+
+// Open doors are outlined and lit like walls. The walls either side of the
+// doorway draw their own edges, so the doorway itself needs none.
+
+/** Swung back against the left of the doorway, so seen edge-on. */
+function drawOpenDoor(fill: Fill, shadow: boolean): void {
+  const topHeight = S - FACE_HEIGHT;
+  drawWoodFloor(fill, 0, shadow);
+  fill(OUTLINE, 0, 0, 5, S);
+  fill(DOOR.top, 0, 1, 4, topHeight - 1);
+  fill(DOOR.light, 0, 1, 4, 1);
+  fill(DOOR.light, 0, 1, 1, topHeight - 1);
+  fill(DOOR.light, 0, topHeight - 1, 4, 1);
+  fill(DOOR.face, 0, topHeight, 4, FACE_HEIGHT - 1);
+}
+
+/** Swung back against the top of the doorway, so its front is visible. */
+function drawOpenSideDoor(fill: Fill, shadow: boolean): void {
+  drawWoodFloor(fill, 0, shadow);
+  fill(OUTLINE, 0, 0, S, 9);
+  fill(DOOR.top, 1, 0, S - 2, 2);
+  fill(DOOR.light, 1, 2, S - 2, 1);
+  fill(DOOR.face, 1, 3, S - 2, FACE_HEIGHT - 1);
+  for (const x of [5, 10]) fill(DOOR.faceDark, x, 3, 1, FACE_HEIGHT - 1);
+  fill(DOOR_KNOB, 12, 5, 2, 2);
+  fill('#2c1e18', 0, 9, S, 3); // its shadow on the wood floor
+}
+
+function drawWall(fill: Fill, tile: WallTile, style: Style, seed: number, stage: number, open: number): void {
+  const colors = PALETTE[tile];
+  const topHeight = open & SOUTH ? S - FACE_HEIGHT : S;
+
+  fill(colors.top, 0, 0, S, S);
+  drawStyle(fill, style, colors, createRng(seed), topHeight);
+  if (open & SOUTH) drawFace(fill, tile, style, colors, createRng(seed + 1), topHeight);
+
+  const crackRng = createRng(seed + 2);
+  for (let i = 0; i < stage * 3; i++) drawCrack(fill, crackRng, '#17121c', 7);
+
+  drawEdges(fill, tile, colors, createRng(seed + 3), open, topHeight);
+}
+
+function drawStyle(fill: Fill, style: Style, colors: Colors, rng: Rng, height: number): void {
+  switch (style) {
+    case 'plain':
+      speckle(fill, rng, colors.dark, 9);
+      speckle(fill, rng, colors.light, 4);
+      break;
+    case 'loam': // darker, clumpy soil
+      for (let i = 0; i < 5; i++) fill('#7c4f35', int(rng, S) - 2, int(rng, S) - 1, 4 + int(rng, 4), 2 + int(rng, 2));
+      speckle(fill, rng, colors.dark, 12);
+      break;
+    case 'pebbles':
+      speckle(fill, rng, colors.dark, 6);
+      for (let i = 1 + int(rng, 4); i > 0; i--) {
+        const x = 1 + int(rng, 12);
+        const y = 1 + int(rng, 12);
+        const width = 2 + int(rng, 2);
+        fill(colors.dark, x, y + 1, width + 1, 2);
+        fill('#93877f', x, y, width, 2);
+        fill('#b5aaa0', x, y);
+      }
+      break;
+    case 'roots':
+      speckle(fill, rng, colors.dark, 8);
+      if (rng() < 0.6) drawRoot(fill, rng);
+      break;
+    case 'strata': // layered rock
+      for (let y = 2 + int(rng, 2); y < S; y += 4) {
+        const x = int(rng, 6);
+        fill(colors.dark, x, y, 6 + int(rng, 8), 1);
+        fill(colors.light, x + 1, y + 1, 3 + int(rng, 5), 1);
+      }
+      speckle(fill, rng, colors.dark, 3);
+      break;
+    case 'moss':
+      speckle(fill, rng, colors.dark, 7);
+      for (let i = 0; i < 4; i++) {
+        const x = int(rng, 13);
+        const y = int(rng, 13);
+        fill('#56704f', x, y, 3 + int(rng, 3), 2);
+        fill('#7a9765', x + 1, y, 2, 1);
+      }
+      break;
+    case 'crystal':
+      speckle(fill, rng, colors.dark, 8);
+      for (let i = 0; i < 2; i++) {
+        const x = 2 + int(rng, 11);
+        const y = 2 + int(rng, 9);
+        fill('#8f7ad0', x, y, 1, 4);
+        fill('#c3b2f5', x, y + 1, 1, 1);
+        fill(colors.dark, x + 1, y + 1, 1, 3);
+      }
+      break;
+    case 'brick':
+    case 'worn':
+      for (let y = 0; y < S; y += 4) {
+        const joint = y % 8 === 0 ? 4 : 12;
+        // Tint a brick here and there. Each starts and ends at a joint.
+        if (rng() < 0.45) fill(rng() < 0.5 ? '#ad5247' : '#94403a', joint + 1, y, S - joint - 1, 3);
+        fill(colors.dark, 0, y + 3, S, 1);
+        fill(colors.dark, joint, y, 1, 3);
+      }
+      if (style === 'worn') {
+        for (let i = 0; i < 3; i++) fill(colors.dark, int(rng, 14), int(rng, 14), 2, 2);
+        speckle(fill, rng, colors.light, 5);
+      }
+      break;
+    case 'window': // a thin frame where the glass meets the wall at either end
+      drawGlass(fill, colors, 1, 0, S - 2, height);
+      fill(PALETTE[Tile.Brick].dark, 0, 0, 1, height);
+      fill(PALETTE[Tile.Brick].dark, S - 1, 0, 1, height);
+      break;
+    case 'sideWindow':
+      drawGlass(fill, colors, 0, 1, S, height - 2);
+      fill(PALETTE[Tile.Brick].dark, 0, 0, S, 1);
+      fill(PALETTE[Tile.Brick].dark, 0, height - 1, S, 1);
+      break;
+    case 'door': // from above: a frame at either end, and grain running along the wall
+      fill(colors.dark, 0, 4, S, 1);
+      fill(colors.dark, 0, 7, S, 1);
+      fill(DOOR_FRAME, 0, 0, 2, height);
+      fill(DOOR_FRAME, S - 2, 0, 2, height);
+      break;
+    case 'sideDoor':
+      fill(colors.dark, 5, 0, 1, height);
+      fill(colors.dark, 10, 0, 1, height);
+      fill(DOOR_KNOB, 3, 10, 1, 2); // a handle on each side
+      fill(DOOR_KNOB, 12, 10, 1, 2);
+      fill(DOOR_FRAME, 0, 0, S, 2);
+      fill(DOOR_FRAME, 0, height - 2, S, 2);
+      break;
+  }
+}
+
+function drawGlass(fill: Fill, colors: Colors, x: number, y: number, width: number, height: number): void {
+  fill(colors.dark, x, y, width, height);
+  // Two diagonal glints, one thick and one thin.
+  for (let i = 0; i < height; i++) {
+    for (const [offset, thickness] of [[9, 2], [13, 1]]) {
+      const left = offset - i;
+      if (left >= x && left + thickness <= x + width) fill(colors.light, left, y + i, thickness);
+    }
+  }
+}
+
+function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng: Rng, y: number): void {
+  if (tile === Tile.Window) {
+    fill(PALETTE[Tile.Brick].face, 0, y, S, FACE_HEIGHT);
+    if (style === 'sideWindow') return; // the glass faces sideways
+    fill(colors.face, 1, y, S - 2, FACE_HEIGHT);
+    fill(colors.light, 4, y + 1, 1, 2);
+    fill(colors.light, 5, y, 1, 2);
+    fill(colors.faceDark, 8, y, 1, FACE_HEIGHT);
+    return;
+  }
+  fill(colors.face, 0, y, S, FACE_HEIGHT);
+  if (tile === Tile.Brick) {
+    fill(colors.faceDark, 0, y + 3, S, 1);
+    fill(colors.faceDark, 4, y, 1, 3);
+    fill(colors.faceDark, 12, y + 3, 1, 3);
+  } else if (tile === Tile.Door) {
+    if (style === 'door') {
+      for (const x of [5, 10]) fill(colors.faceDark, x, y, 1, FACE_HEIGHT);
+      fill(DOOR_KNOB, 12, y + 2, 2, 2);
+    }
+    fill(DOOR_FRAME, 0, y, 2, FACE_HEIGHT);
+    fill(DOOR_FRAME, S - 2, y, 2, FACE_HEIGHT);
+  } else {
+    fill(colors.faceDark, 0, S - 2, S, 2);
+    for (let i = 0; i < 4; i++) fill(colors.faceDark, int(rng, S), y + 1, 1 + int(rng, 2), 2 + int(rng, 3));
+  }
+}
+
+/** Outlines open sides, lit from the top left. Natural walls get a ragged silhouette. */
+function drawEdges(fill: Fill, tile: WallTile, colors: Colors, rng: Rng, open: number, topHeight: number): void {
+  const natural = tile === Tile.Dirt || tile === Tile.Stone || tile === Tile.Bedrock;
+  const lit = tile === Tile.Window ? PALETTE[Tile.Brick].light : colors.light;
+  const unlit = tile === Tile.Window ? PALETTE[Tile.Brick].dark : colors.dark;
+
+  /** How far the edge is worn back at each pixel along it: 0 or 1, in short runs. */
+  const wear = (): number[] => {
+    let depth = 0;
+    return Array.from({ length: S }, () => {
+      if (natural && rng() < 0.3) depth = 1 - depth;
+      return depth;
+    });
+  };
+
+  if (open & SOUTH) fill(lit, 0, topHeight - 1, S, 1);
+  wear().forEach((d, x) => {
+    if (!(open & N)) return;
+    fill(FLOOR, x, 0, 1, d);
+    fill(OUTLINE, x, d);
+    fill(lit, x, d + 1);
+  });
+  wear().forEach((d, y) => {
+    if (!(open & W)) return;
+    fill(FLOOR, 0, y, d, 1);
+    fill(OUTLINE, d, y);
+    if (y < topHeight) fill(lit, d + 1, y);
+  });
+  wear().forEach((d, y) => {
+    if (!(open & E)) return;
+    fill(FLOOR, S - d, y, d, 1);
+    fill(OUTLINE, S - 1 - d, y);
+    if (y < topHeight) fill(unlit, S - 2 - d, y);
+  });
+  wear().forEach((d, x) => {
+    if (!(open & SOUTH)) return;
+    fill(FLOOR_SHADOW, x, S - d, 1, d);
+    fill(OUTLINE, x, S - 1 - d);
+  });
+
+  if (!natural) return;
+  // Round off the corners where two open sides meet.
+  for (const [sides, x, y, dx, dy] of [
+    [N | W, 0, 0, 1, 1],
+    [N | E, S - 1, 0, -1, 1],
+    [SOUTH | W, 0, S - 1, 1, -1],
+    [SOUTH | E, S - 1, S - 1, -1, -1],
+  ]) {
+    if ((open & sides) !== sides) continue;
+    const background = dy < 0 ? FLOOR_SHADOW : FLOOR;
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3 - i; j++) fill(background, x + dx * i, y + dy * j);
+      fill(OUTLINE, x + dx * i, y + dy * (3 - i));
+    }
+    fill(OUTLINE, x + dx * 3, y);
+  }
+}
+
+/** A long, mostly horizontal strand with a short offshoot. */
+function drawRoot(fill: Fill, rng: Rng): void {
+  let y = 3 + int(rng, 9);
+  const start = int(rng, 4);
+  const end = 11 + int(rng, 5);
+  const fork = start + 3 + int(rng, 5);
+  for (let x = start; x < end; x++) {
+    if (rng() < 0.3) y += rng() < 0.5 ? -1 : 1;
+    fill('#5f3c2a', x, y + 1);
+    fill('#a67c54', x, y);
+    if (x === fork) {
+      fill('#a67c54', x + 1, y + 1);
+      fill('#a67c54', x + 2, y + 2, 1, 2);
+    }
+  }
+}
+
+/** A thin line that wanders right, left or down one pixel at a time. */
+function drawCrack(fill: Fill, rng: Rng, color: string, length: number): void {
+  let x = 2 + int(rng, 12);
+  let y = 1 + int(rng, 9);
+  const direction = rng() < 0.5 ? -1 : 1;
+  for (let i = 0; i < length; i++) {
+    fill(color, x, y);
+    if (rng() < 0.5) x += direction;
+    else y += 1;
+  }
+}
