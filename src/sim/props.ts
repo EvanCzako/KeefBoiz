@@ -142,7 +142,7 @@ function wouldBlockPath(world: World, tx: number, ty: number): boolean {
   // Clockwise from the top left, so that odd entries share an edge with the tile.
   const ring = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([dx, dy]) => {
     const prop = world.propAt(tx + dx, ty + dy);
-    return !world.blocksPlayers(tx + dx, ty + dy) && !(prop && PROP_TYPES[prop.kind].solid);
+    return world.isDryLand(tx + dx, ty + dy) && !(prop && PROP_TYPES[prop.kind].solid);
   });
   if (ring.every(Boolean)) return false;
   // Count the separate walkable stretches of the ring that touch the tile's edges.

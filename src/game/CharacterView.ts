@@ -68,6 +68,12 @@ export class CharacterView {
     this.body.setTint(this.queasy ? QUEASY_TINT : 0xffffff).setTintMode(Phaser.TintModes.MULTIPLY);
   }
 
+  /** Hides whatever part of the body is under water. Call once it's been posed. */
+  protected hideBelowWater(depth: number): void {
+    if (depth > 0) this.body.setCrop(0, 0, FRAME_WIDTH, FRAME_HEIGHT - depth);
+    else if (this.body.isCropped) this.body.setCrop();
+  }
+
   protected animate({ x, y, facing, velocity, sickness, walkFrameMs, deltaMs, depthAt }: Motion): void {
     if (angleBetween(facing, FACINGS[this.facing].angle) > TURN_THRESHOLD) {
       this.facing = (Object.keys(FACINGS) as Facing[]).reduce((best, candidate) =>

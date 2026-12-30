@@ -23,7 +23,7 @@ npm run build   # type check, then build to dist/
 - `Simulation.step(inputs)` advances one fixed tick (60 per second). It takes a map of player id to `PlayerInput` and returns a list of `SimEvent`s.
 - `PlayerInput` is plain data, so it can be sent over a network. `interact` and `switchWeapon` are true only on the tick the key was pressed.
 - `GameScene` reacts to events for one-off effects (debris, shake, puddles), and reads simulation state every frame for everything that moves, interpolating between ticks.
-- The simulation supports several players already. `GameScene` draws only the local one.
+- `GameScene` never steps the simulation itself. It calls `session.advance(input)` once per tick, and doesn't care whether the game is running here (`HostSession`, also used for solo play) or on a friend's computer (`GuestSession`).
 - Randomness in the simulation comes from seeded generators, never `Math.random()`. Map generation and npc behaviour use separate ones.
 - Purely cosmetic choices (tile looks, villager outfits) are made in `src/game/` by hashing position or id with the seed.
 
@@ -54,12 +54,29 @@ npm run build   # type check, then build to dist/
 | `characterArt.ts`, `propArt.ts`, `weaponArt.ts` | The other art, much of it as rows of characters |
 | `textures.ts`, `pixels.ts` | Turn the art into Phaser textures |
 
-The on-screen text (controls, weapon, seed) is plain HTML in `index.html`.
+The on-screen text (controls, weapon, seed) and the co-op panel are plain HTML in `index.html`.
+
+### `src/net/` and `src/coop.ts`
+
+| File | Contents |
+|---|---|
+| `protocol.ts` | The messages, and turning a simulation into a snapshot and back. No Phaser or networking |
+| `sessions.ts` | `HostSession` and `GuestSession` |
+| `room.ts` | PeerJS: opening and joining rooms by code. The only file that knows about WebRTC |
+| `../coop.ts` | The co-op panel, joining from `?join=CODE`, and what happens when someone leaves |
+
+How co-op works:
+- The host runs the only real simulation. The guest generates the same map from the seed, then applies a message per tick: a full snapshot of everything that moves, the tiles and props that changed, and the events.
+- The guest never steps its copy. Anything new in the simulation that the guest needs to see must be added to `Snapshot` or `WorldChanges`. Npcs are packed into tuples, so new `Npc` fields aren't sent automatically.
+- `applySnapshot` updates objects in place, because views hold references to them.
+- The guest holds about 3 ticks in a buffer to smooth out uneven arrival. There is no prediction, so their own movement lags by the round trip plus that buffer (about 100 ms on one computer).
+- Browsers pause hidden windows, so the game freezes for both when the host's is hidden or fully covered.
+- `tests/coop.test.ts` connects the two sessions without a network.
 
 ## How the game works now
 
 - **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, then props. Most houses cluster in the clearings, around a well or campfire.
-- **Tiles:** dirt, stone and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Water stops people but not bullets.
+- **Tiles:** dirt, stone and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over.
 - **Props:** trash cans, lamps, crates, wells and campfires are solid. Bushes are not, and bullets damage them on the way through. Everything can be destroyed. One lamp in three flickers.
 - **Weapons:** gun, rocket launcher (area damage) and fish grenade (bounces, breaks windows, then releases gas that makes people vomit). Ammo is unlimited. Blasts and gas ignore walls.
 - **Villagers:** neutral, 5 health. They wander near home, and flee when hurt or near an explosion. They can't open doors.
@@ -67,9 +84,9 @@ The on-screen text (controls, weapon, seed) is plain HTML in `index.html`.
 
 ## Things to preserve
 
-- **Every walkable tile must be reachable from the spawn** (treating closed doors as passable). Structures clear a one-tile path around themselves, and `wouldBlockPath` in `props.ts` rejects solid props that could close a gap. After changing generation, check this over a few thousand seeds, not only the 100 in the tests.
+- **Every dry walkable tile must be reachable from the spawn without wading** (treating closed doors as passable). Structures clear a one-tile path around themselves, and `wouldBlockPath` in `props.ts` rejects solid props that could close a gap. After changing generation, check this over a few thousand seeds, not only the 100 in the tests.
 - **Generation order affects every map.** Adding or removing a random call changes everything generated after it for existing seeds. That's acceptable at this stage, but worth mentioning to the user.
-- **`isSolid` and `blocksPlayers` are different.** `isSolid` means a wall: it stops bullets and is used for drawing edges. `blocksPlayers` also includes water. Neither includes props.
+- **`isSolid` and `isDryLand` are not opposites.** `isSolid` means a wall: it stops everyone and bullets, and is used for drawing edges. Water is neither solid nor dry land. Neither check includes props.
 - **Side or front door?** `runsNorthSouth` in `tileset.ts` relies on `Tile.Floor` being directly outside houses, and on broken house walls becoming `Tile.WoodFloor`. A new outdoor ground tile, such as grass, would need it updated.
 - **Bullets start in line with the player's centre**, not at the gun. The picture starts at the barrel and blends onto the true path, so aiming stays exact.
 - Characters face where they aim, not where they walk, and walk backwards when retreating.
@@ -97,10 +114,9 @@ Headless Chrome driven by `puppeteer-core` (installed outside the project) has w
 
 ## Plans
 
-**Decided, for later: private two-player co-op.**
-- Host-authoritative over WebRTC, using PeerJS to connect the two browsers. The host runs the simulation; the guest sends inputs and receives state.
-- Both sides generate the map from the shared seed, so only changes need sending.
-- Hosting on GitHub Pages would work, since the build is static and uses relative paths. Not set up. The user hasn't yet said whether a public repository is acceptable, which GitHub's free plan requires.
-- Still needed: drawing more than one player, state snapshots, the guest predicting their own movement, and possibly a TURN relay for networks that block direct connections.
+**Private two-player co-op.** Room codes and the basic game work (see `src/net/`). Agreed order for the rest:
+- Done: two windows on one computer, and two computers on the same Wi-Fi (`npm run dev -- --host`).
+- Now: GitHub Pages, for playing over the internet. `.github/workflows/deploy.yml` tests, builds and publishes every push to `main`, to https://evanczako.github.io/KeefBoiz/. The user has agreed to the repository being public. Commits use their GitHub noreply address, to keep their email private.
+- Then smoothing: the guest predicting their own movement, and possibly a TURN relay for networks that block direct connections.
 
 **Suggested, but not agreed:** player health and dying, hostile enemies, a darker world with a flashlight, grass and paths in clearings, roofs that hide interiors, loot, sound.

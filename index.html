@@ -12,6 +12,18 @@
         font: 13px/1.5 ui-monospace, Menlo, monospace;
         color: #e8e0d0; text-shadow: 1px 1px 0 #000;
       }
+      #coop { margin-top: 6px; }
+      #coop-menu { display: flex; gap: 8px; pointer-events: auto; width: max-content; }
+      #coop-menu[hidden] { display: none; }
+      #coop-status { user-select: text; pointer-events: auto; width: max-content; }
+      #join { display: flex; gap: 4px; }
+      #coop button, #coop input {
+        font: inherit; color: inherit; background: #1d1826; border: 1px solid #5a5068; padding: 2px 8px;
+      }
+      #coop button { cursor: pointer; }
+      #coop button:hover { background: #362d47; }
+      #code { width: 10ch; text-transform: uppercase; }
+      #code::placeholder { color: #9a90a8; text-transform: none; }
     </style>
   </head>
   <body>
@@ -20,6 +32,16 @@
       <div>WASD / arrows: move &middot; mouse: aim + shoot &middot; Q: switch weapon &middot; E: use door / lamp &middot; R: new map</div>
       <div>weapon: <span id="weapon"></span></div>
       <div>seed <span id="seed"></span></div>
+      <div id="coop">
+        <div id="coop-menu">
+          <button id="host" type="button">Host co-op</button>
+          <form id="join">
+            <input id="code" aria-label="Room code" placeholder="room code" maxlength="5" autocomplete="off" spellcheck="false" />
+            <button type="submit">Join</button>
+          </form>
+        </div>
+        <div id="coop-status" role="status"></div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -14,9 +14,9 @@ const isSolidProp = (world: World, x: number, y: number) => {
   return prop !== undefined && PROP_TYPES[prop.kind].solid;
 };
 
-/** Somewhere a player can walk without breaking anything. */
+/** Somewhere anyone can walk without breaking anything or getting wet. */
 const passable = (world: World, x: number, y: number) =>
-  (!world.blocksPlayers(x, y) || world.get(x, y) === Tile.Door) && !isSolidProp(world, x, y);
+  (world.isDryLand(x, y) || world.get(x, y) === Tile.Door) && !isSolidProp(world, x, y);
 
 function snapshot(world: World): string {
   let out = '';
@@ -169,16 +169,28 @@ describe('layout', () => {
 });
 
 describe('water', () => {
-  it('stops players but not bullets', () => {
+  it('slows players down, and lets bullets over', () => {
     const sim = new Simulation(1);
     const player = sim.addPlayer();
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const ty = Math.floor(player.y / TILE_SIZE);
     sim.world.set(tx, ty, Tile.Water);
     sim.world.set(tx + 1, ty, Tile.Floor);
-    for (let i = 0; i < 4; i++) sim.step(new Map([[player.id, { ...idle, moveX: 1, fire: i === 0 }]]));
-    expect(player.x).toBeCloseTo(tx * TILE_SIZE - 5);
+    const step = (fire = false) => {
+      const { x } = player;
+      sim.step(new Map([[player.id, { ...idle, moveX: 1, fire }]]));
+      return player.x - x;
+    };
+    const walked = step(true);
+    for (let i = 0; i < 3; i++) step();
     expect(sim.bullets[0].x).toBeGreaterThan((tx + 1) * TILE_SIZE);
+
+    while (!sim.isWading(player.x, player.y)) expect(step()).toBeCloseTo(walked);
+    const waded = step();
+    expect(waded).toBeGreaterThan(0);
+    expect(waded).toBeLessThan(walked * 0.6);
+    for (let i = 0; i < 60 && sim.isWading(player.x, player.y); i++) step();
+    expect(player.x).toBeGreaterThanOrEqual((tx + 1) * TILE_SIZE); // out the other side
   });
 });
 
@@ -307,7 +319,7 @@ describe('npcs', () => {
         for (const { x, y } of sim.npcs) {
           for (const [dx, dy] of [[-4.9, -4.9], [4.9, -4.9], [-4.9, 4.9], [4.9, 4.9]]) {
             const tile = [Math.floor((x + dx) / TILE_SIZE), Math.floor((y + dy) / TILE_SIZE)] as const;
-            if (sim.world.blocksPlayers(...tile)) throw new Error(`seed ${seed}: npc inside a wall or lake`);
+            if (!sim.world.isDryLand(...tile)) throw new Error(`seed ${seed}: npc inside a wall or lake`);
           }
         }
       }

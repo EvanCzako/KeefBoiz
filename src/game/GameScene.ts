@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { Simulation, TICK_RATE, type Player, type PlayerInput, type SimEvent } from '../sim/simulation';
+import type { Session } from '../net/sessions';
+import { TICK_RATE, type Player, type PlayerInput, type SimEvent, type Simulation } from '../sim/simulation';
 import { PROP_TYPES, type Prop, type PropKind } from '../sim/props';
 import { WEAPONS } from '../sim/weapons';
 import { Tile, TILE_SIZE } from '../sim/world';
@@ -43,12 +44,19 @@ interface BulletView {
 type Emitter = Phaser.GameObjects.Particles.ParticleEmitter;
 type Keys = Record<'W' | 'A' | 'S' | 'D' | 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'E' | 'Q', Phaser.Input.Keyboard.Key>;
 
+export interface GameSceneData {
+  session: Session;
+  onNewMapKey: () => void;
+}
+
 /** Draws a Simulation and feeds it local input. Game rules belong in src/sim. */
 export class GameScene extends Phaser.Scene {
   sim!: Simulation;
-  private me!: Player;
+  me!: Player;
+  private session!: Session;
   private layer!: Phaser.Tilemaps.TilemapLayer;
-  private player!: PlayerView;
+  private players!: Map<number, PlayerView>;
+  private droplets!: Emitter;
   private bullets!: Map<number, BulletView>;
   private debris!: Map<Tile | PropKind, Emitter>;
   private npcs!: Map<number, NpcView>;
@@ -70,21 +78,20 @@ export class GameScene extends Phaser.Scene {
   private waterTiles: [number, number][] = [];
   private waterPhase = 0;
   private accumulator = 0;
-  private previous = { x: 0, y: 0 };
 
   constructor() {
     super('game');
   }
 
-  create(data: { seed: number }): void {
+  create({ session, onNewMapKey }: GameSceneData): void {
     createTextures(this);
 
-    this.sim = new Simulation(data.seed);
-    this.me = this.sim.addPlayer();
-    this.previous = { x: this.me.x, y: this.me.y };
+    this.session = session;
+    this.sim = session.sim;
+    this.me = session.me;
     this.accumulator = 0;
     this.bullets = new Map();
-    this.showSeed(data.seed);
+    this.showSeed(this.sim.seed);
 
     this.createMap();
     this.debris = new Map([...WALL_TILES, ...PROP_KINDS].map((source) => [source, this.createDebris(source)]));
@@ -100,9 +107,11 @@ export class GameScene extends Phaser.Scene {
     this.gasClouds = new Map();
     this.puddles = [];
     this.npcs = new Map(
-      this.sim.npcs.map((npc) => [npc.id, new NpcView(this, npc, hash(npc.id, 0, data.seed), DEPTH.halo)]),
+      this.sim.npcs.map((npc) => [npc.id, new NpcView(this, npc, hash(npc.id, 0, this.sim.seed), DEPTH.halo)]),
     );
-    this.player = new PlayerView(this, this.me);
+    this.droplets = this.createPuffs('droplet', { speed: 55, lifespan: 380 });
+    this.players = new Map();
+    this.syncPlayers();
     this.prompt = this.add.image(0, 0, 'prompt').setDepth(DEPTH.prompt).setVisible(false);
 
     this.setUpCamera();
@@ -113,7 +122,7 @@ export class GameScene extends Phaser.Scene {
     this.pressed = { interact: false, switchWeapon: false };
     this.keys.E.on('down', () => (this.pressed.interact = true));
     this.keys.Q.on('down', () => (this.pressed.switchWeapon = true));
-    keyboard.once('keydown-R', () => this.scene.restart({ seed: randomSeed() }));
+    keyboard.on('keydown-R', onNewMapKey);
   }
 
   override update(time: number, delta: number): void {
@@ -121,11 +130,11 @@ export class GameScene extends Phaser.Scene {
     const input = this.readInput();
     while (this.accumulator >= TICK_MS) {
       this.accumulator -= TICK_MS;
-      this.previous = { x: this.me.x, y: this.me.y };
+      for (const player of this.players.values()) player.beforeTick();
       for (const npc of this.npcs.values()) npc.beforeTick();
       Object.assign(input, this.pressed);
       this.pressed = { interact: false, switchWeapon: false };
-      for (const event of this.sim.step(new Map([[this.me.id, input]]))) this.handleEvent(event);
+      for (const event of this.session.advance(input)) this.handleEvent(event);
     }
     this.drawEntities(this.accumulator / TICK_MS, delta);
     this.animateLights(time);
@@ -152,7 +161,8 @@ export class GameScene extends Phaser.Scene {
     switch (event.type) {
       case 'shot':
         if (WEAPONS[event.weapon].explosive) {
-          this.smoke.explode(5, this.player.muzzle.x, this.player.muzzle.y);
+          const muzzle = this.players.get(event.playerId)?.muzzle ?? event;
+          this.smoke.explode(5, muzzle.x, muzzle.y);
           this.shake(80, 0.003);
         } else if (!WEAPONS[event.weapon].thrown) {
           this.shake(40, 0.0008);
@@ -213,10 +223,9 @@ export class GameScene extends Phaser.Scene {
 
   /** `alpha` is how far we are between the last tick and the next one. */
   private drawEntities(alpha: number, delta: number): void {
-    const x = Phaser.Math.Linear(this.previous.x, this.me.x, alpha);
-    const y = Phaser.Math.Linear(this.previous.y, this.me.y, alpha);
-    const velocity = { x: this.me.x - this.previous.x, y: this.me.y - this.previous.y };
-    this.player.update(x, y, this.me.aim, this.me.weapon, velocity, this.me.sickness, delta, entityDepth);
+    this.syncPlayers();
+    const isWading = (x: number, y: number) => this.sim.isWading(x, y);
+    for (const player of this.players.values()) player.update(alpha, isWading, delta, entityDepth);
 
     for (const npc of this.npcs.values()) npc.update(alpha, delta, entityDepth);
 
@@ -243,7 +252,7 @@ export class GameScene extends Phaser.Scene {
           .setRotation(Math.atan2(bullet.vy, bullet.vx));
         // Bullets really start in line with the player's centre, which keeps aiming
         // exact. Start the picture at the barrel instead, then blend the two.
-        const { muzzle } = this.player;
+        const muzzle = this.players.get(bullet.ownerId)?.muzzle ?? { x: bulletX, y: bulletY };
         view = { image, firedAt: this.sim.tick, offsetX: muzzle.x - bulletX, offsetY: muzzle.y - bulletY, trail: 0 };
         this.bullets.set(bullet.id, view);
       }
@@ -264,6 +273,12 @@ export class GameScene extends Phaser.Scene {
       view.image.destroy();
       this.bullets.delete(id);
     }
+  }
+
+  /** Friends can come and go at any time. */
+  private syncPlayers(): void {
+    const { players } = this.sim;
+    syncViews(this.players, players, (player) => new PlayerView(this, player, players.indexOf(player), this.droplets));
   }
 
   /** Shows the "E" key by whatever pressing it would affect. */
@@ -377,7 +392,7 @@ export class GameScene extends Phaser.Scene {
     const px = x + (sideways ? Math.sign(Math.cos(facing)) * 11 : 0);
     const py = y + (sideways ? 5 : Math.sin(facing) > 0 ? 7 : -3);
     this.vomit.explode(8, px, py);
-    if (this.sim.world.blocksPlayers(Math.floor(px / TILE_SIZE), Math.floor(py / TILE_SIZE))) return;
+    if (!this.sim.world.isDryLand(Math.floor(px / TILE_SIZE), Math.floor(py / TILE_SIZE))) return;
 
     const image = this.add
       .image(px, py, `puddle-${this.puddles.length % 3}`)
@@ -442,7 +457,7 @@ export class GameScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, fitZoom);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off(Phaser.Scale.Events.RESIZE, fitZoom));
     camera.setBounds(0, 0, width * TILE_SIZE, height * TILE_SIZE);
-    camera.startFollow(this.player.body, true, 0.15, 0.15);
+    camera.startFollow(this.players.get(this.me.id)!.body, true, 0.15, 0.15);
   }
 
   /** Puts the seed in the HUD and the URL, so that a map can be reloaded or shared. */

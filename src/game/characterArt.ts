@@ -240,8 +240,15 @@ const SECOND_ARM: Record<View, Arm> = {
   side: { x: 6, y: 12, rows: ['vBBv', 'vBbv', 'vsSv', '.vv.'] },
 };
 
-export function drawPlayerSheet(ctx: CanvasRenderingContext2D): void {
-  drawSheet(ctx, COLORS, true, true);
+/** One for each player, so that they can tell who's who. */
+export const PLAYER_LOOKS: Partial<typeof COLORS>[] = [
+  {},
+  // Green hat, orange shirt
+  { H: '#8fd672', h: '#4fa84a', d: '#357a3c', D: '#24562e', B: '#f2b266', b: '#d9853b', v: '#a65c28' },
+];
+
+export function drawPlayerSheet(ctx: CanvasRenderingContext2D, look: number): void {
+  drawSheet(ctx, { ...COLORS, ...PLAYER_LOOKS[look] }, true, true);
 }
 
 export function drawVillagerSheet(ctx: CanvasRenderingContext2D, look: number): void {

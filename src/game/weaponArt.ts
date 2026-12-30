@@ -158,6 +158,7 @@ export const WEAPON_ART: Art[] = [
     height: GAS_SIZE,
     paint: (ctx: CanvasRenderingContext2D) => drawGas(ctx, i),
   })),
+  { key: 'droplet', width: 2, height: 2, paint: (ctx) => drawPixels(ctx, { l: '#a9dcea', b: '#6fb3cc' }, ['lb', 'bb']) },
   { key: 'blood', width: 2, height: 2, paint: (ctx) => drawPixels(ctx, { r: '#a8322f' }, ['rr', 'rr']) },
   { key: 'fire', width: 4, height: 4, paint: (ctx) => drawPuff(ctx, '#ff9a3c') },
   { key: 'scorch', width: 56, height: 44, paint: drawScorch },

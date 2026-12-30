@@ -66,11 +66,11 @@ export class World {
     return this.inBounds(tx, ty) ? (this.tiles[ty * this.width + tx] as Tile) : Tile.Bedrock;
   }
 
-  set(tx: number, ty: number, tile: Tile): void {
+  set(tx: number, ty: number, tile: Tile, hp = MAX_HP[tile]): void {
     if (!this.inBounds(tx, ty)) return;
     const i = ty * this.width + tx;
     this.tiles[i] = tile;
-    this.hp[i] = MAX_HP[tile];
+    this.hp[i] = hp;
   }
 
   getHp(tx: number, ty: number): number {
@@ -82,9 +82,9 @@ export class World {
     return !NOT_SOLID.has(this.get(tx, ty));
   }
 
-  /** Whether the tile stops players. Unlike walls, water lets bullets fly over it. */
-  blocksPlayers(tx: number, ty: number): boolean {
-    return this.isSolid(tx, ty) || this.get(tx, ty) === Tile.Water;
+  /** Whether this is neither wall nor water. Players can wade, but villagers stay on dry land. */
+  isDryLand(tx: number, ty: number): boolean {
+    return !this.isSolid(tx, ty) && this.get(tx, ty) !== Tile.Water;
   }
 
   get props(): Iterable<Prop> {
@@ -93,6 +93,10 @@ export class World {
 
   propAt(tx: number, ty: number): Prop | undefined {
     return this.inBounds(tx, ty) ? this.propsByTile.get(ty * this.width + tx) : undefined;
+  }
+
+  propById(id: number): Prop | undefined {
+    return [...this.propsByTile.values()].find((prop) => prop.id === id);
   }
 
   addProp(kind: PropKind, tx: number, ty: number, flickers = false): Prop {

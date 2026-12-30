@@ -6,6 +6,7 @@ import {
   drawVillagerSheet,
   FRAME_HEIGHT,
   FRAME_WIDTH,
+  PLAYER_LOOKS,
   POSE_COUNT,
   VIEWS,
   VILLAGER_LOOKS,
@@ -21,6 +22,40 @@ import { drawTileset, PALETTE, TILESET_HEIGHT, TILESET_WIDTH, WALL_TILES } from 
 // texture keys in GameScene.preload() and drop the matching code here.
 
 export const PROP_KINDS = Object.keys(PROP_DEBRIS_COLORS) as PropKind[];
+
+/** Rings around someone standing in water: small, then spreading out and breaking up. */
+const RIPPLE_ART = [
+  [
+    '......................',
+    '......bbbbbbbbbb......',
+    '....bbddddddddddbb....',
+    '....bddddddddddddb....',
+    '....bbddddddddddbb....',
+    '......bllllllllb......',
+    '......................',
+  ],
+  [
+    '......bbbb..bbbb......',
+    '...bbb..........bbb...',
+    '..b...dddddddddd...b..',
+    '..b..dddddddddddd..b..',
+    '..b...dddddddddd...b..',
+    '...bbb..........bbb...',
+    '......blll..lllb......',
+  ],
+  [
+    '....bbb........bbb....',
+    '.bb................bb.',
+    'b.....dddddddddd.....b',
+    '.....dddddddddddd.....',
+    'b.....dddddddddd.....b',
+    '.bb................bb.',
+    '....bbb........bbb....',
+  ],
+];
+export const RIPPLE_FRAMES = RIPPLE_ART.length;
+
+export const playerSheet = (look: number) => `player-${look % PLAYER_LOOKS.length}`;
 
 export const debrisKey = (source: Tile | PropKind) => `debris-${source}`;
 
@@ -41,8 +76,14 @@ export function createTextures(scene: Phaser.Scene): void {
 
   const drawSheet = (key: string, paint: (ctx: CanvasRenderingContext2D) => void) =>
     addCharacterFrames(draw(scene, key, FRAME_WIDTH * POSE_COUNT, FRAME_HEIGHT * VIEWS.length, paint));
-  drawSheet('player', drawPlayerSheet);
+  PLAYER_LOOKS.forEach((_, look) => drawSheet(playerSheet(look), (ctx) => drawPlayerSheet(ctx, look)));
   VILLAGER_LOOKS.forEach((_, look) => drawSheet(villagerSheet(look), (ctx) => drawVillagerSheet(ctx, look)));
+
+  RIPPLE_ART.forEach((rows, i) =>
+    draw(scene, `ripple-${i}`, rows[0].length, rows.length, (ctx) =>
+      drawPixels(ctx, { l: '#a9dcea', b: '#6fb3cc', d: '#1a415d' }, rows),
+    ),
+  );
 
   // The "E" key, shown by things in reach that it works on.
   draw(scene, 'prompt', 9, 10, (ctx) => {

@@ -25,6 +25,7 @@ const PLAYER_SPEED = 110; // px/s
 const BODY_HALF = 5; // half the collision box of players and npcs, px
 const MUZZLE_DISTANCE = 8;
 const REACH = 24; // from the player's centre to the middle of the thing they're using, px
+const WADING_SPEED = 0.45; // as a fraction of walking speed
 const RETCHING_SPEED = 0.3; // how fast players can still shuffle along, as a fraction
 const QUEASY_NPC_SPEED = 0.6;
 const GRENADE_FRICTION = 0.965; // speed kept each tick
@@ -138,10 +139,16 @@ export class Simulation {
     this.npcs = spawnVillagers(world, this.rng, layout.clearings, spawn, () => this.nextId++);
   }
 
-  addPlayer(): Player {
-    const player: Player = { id: this.nextId++, ...this.spawn, aim: 0, weapon: WEAPON_ORDER[0], cooldown: 0, sickness: healthy() };
+  /** Players start at the spawn, unless told to start somewhere else. */
+  addPlayer({ x, y } = this.spawn): Player {
+    const player: Player = { id: this.nextId++, x, y, aim: 0, weapon: WEAPON_ORDER[0], cooldown: 0, sickness: healthy() };
     this.players.push(player);
     return player;
+  }
+
+  removePlayer(id: number): void {
+    const index = this.players.findIndex((player) => player.id === id);
+    if (index >= 0) this.players.splice(index, 1);
   }
 
   /** Advances one fixed tick. Players without an input stand still. */
@@ -162,9 +169,10 @@ export class Simulation {
 
     // Normalise so that diagonals aren't faster.
     const retching = player.sickness.retchTicks > 0;
-    const speed = PLAYER_SPEED * (retching ? RETCHING_SPEED : 1);
+    const wading = this.isWading(player.x, player.y);
+    const speed = PLAYER_SPEED * (retching ? RETCHING_SPEED : 1) * (wading ? WADING_SPEED : 1);
     const scale = (speed * DT) / Math.max(1, Math.hypot(input.moveX, input.moveY));
-    this.moveBody(player, input.moveX * scale, input.moveY * scale);
+    this.moveBody(player, input.moveX * scale, input.moveY * scale, true);
     if (input.interact) this.interact(player, events);
     if (input.switchWeapon) {
       player.weapon = WEAPON_ORDER[(WEAPON_ORDER.indexOf(player.weapon) + 1) % WEAPON_ORDER.length];
@@ -256,7 +264,7 @@ export class Simulation {
     const health = npc.sickness.nauseaTicks > 0 ? QUEASY_NPC_SPEED : 1;
     const distance = (npc.panicTicks > 0 ? NPC_PANIC_SPEED : NPC_WALK_SPEED) * health * DT;
     const { x, y } = npc;
-    this.moveBody(npc, npc.moveX * distance, npc.moveY * distance);
+    this.moveBody(npc, npc.moveX * distance, npc.moveY * distance, false);
     if (Math.hypot(npc.x - x, npc.y - y) < distance * 0.7) bumpedIntoSomething(npc, this.rng);
   }
 
@@ -270,15 +278,20 @@ export class Simulation {
     events.push({ type: npc.hp > 0 ? 'npcHurt' : 'npcDied', id: npc.id, x: npc.x, y: npc.y });
   }
 
+  /** Whether someone at this position has their feet in a lake. */
+  isWading(x: number, y: number): boolean {
+    return this.world.get(toTile(x), toTile(y + BODY_HALF - 1)) === Tile.Water;
+  }
+
   /** Moves one axis at a time, so that players and npcs slide along walls. */
-  private moveBody(body: { x: number; y: number }, dx: number, dy: number): void {
+  private moveBody(body: { x: number; y: number }, dx: number, dy: number, canWade: boolean): void {
     body.x += dx;
-    for (const box of this.obstaclesAt(body.x, body.y)) {
+    for (const box of this.obstaclesAt(body.x, body.y, canWade)) {
       if (dx > 0) body.x = Math.min(body.x, box.left - BODY_HALF);
       if (dx < 0) body.x = Math.max(body.x, box.right + BODY_HALF);
     }
     body.y += dy;
-    for (const box of this.obstaclesAt(body.x, body.y)) {
+    for (const box of this.obstaclesAt(body.x, body.y, canWade)) {
       if (dy > 0) body.y = Math.min(body.y, box.top - BODY_HALF);
       if (dy < 0) body.y = Math.max(body.y, box.bottom + BODY_HALF);
     }
@@ -328,10 +341,10 @@ export class Simulation {
   }
 
   /** Every impassable tile and prop that a player or npc at this position would overlap. */
-  private obstaclesAt(x: number, y: number): Box[] {
+  private obstaclesAt(x: number, y: number, canWade: boolean): Box[] {
     const boxes: Box[] = [];
     for (const [tx, ty] of this.tilesUnder(x, y)) {
-      if (this.world.blocksPlayers(tx, ty)) {
+      if (canWade ? this.world.isSolid(tx, ty) : !this.world.isDryLand(tx, ty)) {
         const left = tx * TILE_SIZE;
         const top = ty * TILE_SIZE;
         boxes.push({ left, top, right: left + TILE_SIZE, bottom: top + TILE_SIZE });
