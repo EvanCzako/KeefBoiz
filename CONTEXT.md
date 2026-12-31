@@ -25,7 +25,7 @@ npm run build   # type check, then build to dist/
 - `GameScene` reacts to events for one-off effects (debris, shake, puddles), and reads simulation state every frame for everything that moves, interpolating between ticks.
 - `GameScene` never steps the simulation itself. It calls `session.advance(input)` once per tick, and doesn't care whether the game is running here (`HostSession`, also used for solo play) or on a friend's computer (`GuestSession`).
 - Randomness in the simulation comes from seeded generators, never `Math.random()`. Map generation and npc behaviour use separate ones.
-- Purely cosmetic choices (tile looks, villager outfits) are made in `src/game/` by hashing position or id with the seed.
+- Purely cosmetic choices (tile looks, villager outfits) are made in `src/game/` by hashing position or id with the seed, so both players see the same. Passing effects (particles, shake) can use `Math.random()`.
 
 ### `src/sim/`
 
@@ -50,13 +50,13 @@ npm run build   # type check, then build to dist/
 
 | File | Contents |
 |---|---|
-| `GameScene.ts` | The Phaser scene: input, event effects, camera, lights, water, prompts. `DEPTH` lists the drawing order |
+| `GameScene.ts` | The Phaser scene: input, event effects, camera, light sources, plants swaying, water, prompts. `DEPTH` lists the drawing order |
 | `shadows.ts` | Shadows of props and characters: slanted outlines by day, patches at night |
 | `Ambience.ts` | Fireflies, dust, falling leaves, embers, smoke, glints on water, bits of grass underfoot |
 | `roomLight.ts` | Light from floor lamps, stopped by walls but not by windows, open doors or holes |
 | `Darkness.ts` | At night, dims the scene, except around lamps, fires, explosions, players, muzzle flashes and shots in flight. `AMBIENT` sets how dark |
 | `CharacterView.ts` | Shared character animation: facing, walk, idle, vomiting, green tint |
-| `PlayerView.ts`, `NpcView.ts` | Add the held weapon, and the health bar, hurt flash and death |
+| `PlayerView.ts`, `NpcView.ts` | Add the held weapon, muzzle flash, wading and sitting; and the health bar, hurt flash and death |
 | `GrenadeView.ts`, `GasView.ts` | The thrown fish and its cloud |
 | `tileset.ts` | Tile art, and choosing a tile's frame from its neighbours |
 | `characterArt.ts`, `propArt.ts`, `weaponArt.ts` | The other art, much of it as rows of characters |
@@ -86,9 +86,11 @@ How co-op works:
 ## How the game works now
 
 - **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, paths, and last grass and plants. Most houses cluster in the clearings, around a well or campfire.
-- **Tiles:** dirt, stone, wood and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over.
+- **Tiles:** dirt, stone, wood and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over. Some lakes have a pier, which is ordinary dry ground.
 - **Houses:** about half are wood and half brick, ruins included, and each is all one material. Wooden walls break in 4 shots or one direct rocket. Brick takes 10 shots or two rockets. Each material has its own window tile, so that window frames keep matching when the walls around them are gone; use `isWindow` to check for either.
 - **Day and night:** half of all seeds are each (`isNight`). Night has `Darkness`. Day has a brighter copy of the ground tiles (`paintDayTileset`), slanted shadows, and lamps that start switched off. New ground art should be drawn in night colours; the day version is worked out from it.
+- **Lighting:** at night, `Darkness` fills a small texture with `AMBIENT`, adds a `Glow` for each light, and multiplies it over the scene. To make something light its surroundings, yield a glow for it in `GameScene.glows()`. Whatever should stay bright itself goes above `DEPTH.darkness`. Only floor lamps are stopped by walls: `roomLight.ts` works out each one's light once, and again when a door or wall nearby changes (`relightRooms`). Street lamps, fires and players shine through walls.
+- **Particles:** `Ambience` only makes them in or near the view, up to `MAX_MOTES`. They and all lighting are cosmetic, so they aren't sent in co-op.
 - **Swaying plants** switch between drawings with their upper rows shifted (`swayTexture`), rather than rotating, which would blur the pixels.
 - **Indoor floors:** each building has one of `INDOOR_FLOORS` in `tileset.ts`, picked by hash. The user picked these, and turned down checkered tiles and cobbles. That's only a look: they're all `Tile.WoodFloor`, and `world.buildingAt` says which building a tile belongs to.
 - **Props:** trash cans, lamps, crates, wells and campfires are solid. Bushes are not, and bullets damage them on the way through. Everything can be destroyed, leaving rubble in matching colours that stays until the map changes (cosmetic, so a guest who joins later doesn't see older rubble). One lamp in three flickers.
@@ -116,8 +118,14 @@ How co-op works:
 - Art stays pixellated and generated in code, with distinct tile types and random variety within each.
 - Screen shake should be subtle. It has been reduced twice; `SCREEN_SHAKE` in `GameScene.ts` scales all of it.
 - Generation should look deliberate: buildings mostly in clusters, lamps mostly near buildings, trash cans uncommon and only beside buildings or lamps. "Tends to", not strict rules.
+- Furniture shouldn't bunch up: tables in one room are kept apart (`TABLE_SPACING`), since each brings its own chairs.
 - Windows are mostly glass, and door edges match wall edges.
+- They like how dark the night maps are.
 - The character is meant to look slightly cross-eyed from the front. Don't "fix" it.
+
+## Things to be careful with
+
+- **Rapid flashing.** The gun's light is weak and fades for longer than the time between shots, so that holding the trigger doesn't strobe. Keep it that way.
 
 ## Checking changes
 
@@ -129,7 +137,7 @@ scene.sim; // the Simulation
 scene.me;  // the local player: set x and y to teleport
 ```
 
-Headless Chrome driven by `puppeteer-core` (installed outside the project) has worked well for real key presses and screenshots. Vite refuses to start a second dev server for the same project, so if one is already running, use it and don't stop it.
+Headless Chrome driven by `puppeteer-core` (installed outside the project) has worked well for real key presses and screenshots. On this Mac, launch it with `--use-angle=metal --enable-gpu --ignore-gpu-blocklist`; without those it draws in software, which is slow enough to look like a bug in the game. Vite refuses to start a second dev server for the same project, so if one is already running, use it and don't stop it.
 
 ## Plans
 
@@ -137,5 +145,13 @@ Headless Chrome driven by `puppeteer-core` (installed outside the project) has w
 - Done: two windows on one computer, and two computers on the same Wi-Fi (`npm run dev -- --host`).
 - Now: GitHub Pages, for playing over the internet. `.github/workflows/deploy.yml` tests, builds and publishes every push to `main`, to https://evanczako.github.io/KeefBoiz/. As of 2026-12-30 the user has made the repository private for now, so the site is down (404); that's expected. Commits use their GitHub noreply address, to keep their email private.
 - Then smoothing: the guest predicting their own movement, and possibly a TURN relay for networks that block direct connections.
+
+**Graphics.** The user is working through a list of ideas and choosing the order. Done: darkness, shadows, weapon lights, ambient particles, window light, swaying plants, water. Left, with their numbers on that list:
+- 8: wall shading (longer wall shadows, darker inside corners)
+- 9: footstep dust on paths (rustling grass is done)
+- 10: weapon feedback (shell casings, sparks off stone, splinters off wood)
+- 11: finishing touches (faint vignette, warmer villages and cooler caves)
+
+Also raised: cloud shadows drifting over day maps, and real shadows cast by walls, which would be a much bigger job.
 
 **Suggested, but not agreed:** player health and dying, hostile enemies, a flashlight, roofs that hide interiors, loot, sound.
