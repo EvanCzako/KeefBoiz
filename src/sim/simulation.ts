@@ -10,10 +10,10 @@ import {
   type Npc,
 } from './npcs';
 import { createRng, type Rng } from './rng';
-import { isLamp, PROP_TYPES, type Prop, type PropKind } from './props';
+import { facingStep, isSwitchable, PROP_TYPES, type Prop, type PropKind } from './props';
 import { healthy, stepSickness, type Sickness } from './sickness';
-import { BLAST, GAS, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
-import { isWindow, Tile, TILE_SIZE, type World } from './world';
+import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, GAS, LOOSE_BARREL, PIERCE_CHANCE, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
+import { isClosedDoor, isOpenDoor, isWindow, Tile, TILE_SIZE, type World } from './world';
 
 // The game rules. Nothing in src/sim may import Phaser or touch the DOM: that
 // is what lets a co-op host (or a server, or a test) run the same code.
@@ -92,6 +92,20 @@ export interface Grenade {
   ticksLeft: number;
 }
 
+/** A barrel with a hole in its side, careering about until it explodes. */
+export interface LooseBarrel {
+  id: number;
+  x: number;
+  y: number;
+  vx: number; // px per tick
+  vy: number;
+  /** The way it's being pushed, in radians. The hole is on the opposite side. */
+  heading: number;
+  spin: number; // radians per second
+  hp: number;
+  ticksLeft: number;
+}
+
 export interface GasCloud {
   id: number;
   x: number;
@@ -109,11 +123,13 @@ export function gasRadius({ ticksLeft }: GasCloud): number {
 export type SimEvent =
   | { type: 'shot'; weapon: WeaponKind; playerId: number; x: number; y: number; angle: number }
   | { type: 'npcHurt' | 'npcDied'; id: number; x: number; y: number }
-  | { type: 'gasReleased'; x: number; y: number }
+  | { type: 'gasReleased'; x: number; y: number; from: 'fish' | 'outhouse' }
   /** `facing` is in radians. */
   | { type: 'vomited'; x: number; y: number; facing: number }
   | { type: 'explosion'; x: number; y: number }
-  | { type: 'lampToggled'; id: number }
+  | { type: 'propToggled'; id: number }
+  /** The prop has gone, and there's a LooseBarrel instead. */
+  | { type: 'barrelPierced'; id: number }
   | { type: 'bulletHit'; x: number; y: number; tile: Tile }
   | { type: 'tileDamaged'; tx: number; ty: number; tile: Tile }
   | { type: 'tileDestroyed'; tx: number; ty: number; tile: Tile }
@@ -121,7 +137,7 @@ export type SimEvent =
   | { type: 'doorToggled'; tx: number; ty: number };
 
 /** Something a player can use with the interact key. */
-export type Interactable = { type: 'door'; tx: number; ty: number } | { type: 'lamp' | 'chair'; prop: Prop };
+export type Interactable = { type: 'door'; tx: number; ty: number } | { type: 'switch' | 'seat'; prop: Prop };
 
 interface Box {
   left: number;
@@ -139,6 +155,11 @@ export class Simulation {
   bullets: Bullet[] = [];
   grenades: Grenade[] = [];
   gasClouds: GasCloud[] = [];
+  looseBarrels: LooseBarrel[] = [];
+  /** Ones still standing. */
+  private burningBarrels: { prop: Prop; ticksLeft: number }[] = [];
+  /** Barrels that have burst and are about to explode. */
+  private fuses: { x: number; y: number; ticksLeft: number }[] = [];
   tick = 0;
 
   private readonly spawn: { x: number; y: number };
@@ -184,6 +205,7 @@ export class Simulation {
     for (const npc of this.npcs) this.stepNpc(npc);
     this.grenades = this.grenades.filter((grenade) => this.stepGrenade(grenade, events));
     this.bullets = this.bullets.filter((bullet) => this.stepBullet(bullet, events));
+    this.stepBarrels(events);
     return events;
   }
 
@@ -212,7 +234,7 @@ export class Simulation {
     }
     player.aim = input.aim;
 
-    if (input.fire && player.cooldown === 0 && !retching) {
+    if (input.fire && player.cooldown === 0 && !retching && !this.isInBed(player)) {
       const weapon = WEAPONS[player.weapon];
       player.cooldown = weapon.cooldownTicks;
       const dx = Math.cos(input.aim);
@@ -287,9 +309,86 @@ export class Simulation {
 
     if (--grenade.ticksLeft > 0) return true;
     const { x, y } = grenade;
-    this.gasClouds.push({ id: this.nextId++, x, y, ticksLeft: GAS.lifeTicks });
-    events.push({ type: 'gasReleased', x, y });
+    this.releaseGas(x, y, 'fish', events);
     return false;
+  }
+
+  private releaseGas(x: number, y: number, from: 'fish' | 'outhouse', events: SimEvent[]): void {
+    this.gasClouds.push({ id: this.nextId++, x, y, ticksLeft: GAS.lifeTicks });
+    events.push({ type: 'gasReleased', x, y, from });
+  }
+
+  /** Explosions here can light more fuses, for later ticks. */
+  private stepBarrels(events: SimEvent[]): void {
+    this.burningBarrels = this.burningBarrels.filter((barrel) => {
+      const { prop } = barrel;
+      if (prop.hp <= 0) return false; // already gone
+      if (--barrel.ticksLeft > 0) return true;
+      this.damageProp(prop, prop.hp, (prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.5) * TILE_SIZE, events);
+      return false;
+    });
+
+    this.looseBarrels = this.looseBarrels.filter((barrel) => {
+      if (barrel.hp > 0 && --barrel.ticksLeft > 0) {
+        this.moveLooseBarrel(barrel, events);
+        return true;
+      }
+      this.explode(barrel.x, barrel.y, events);
+      return false;
+    });
+
+    const due = this.fuses.filter((fuse) => fuse.ticksLeft-- <= 0);
+    this.fuses = this.fuses.filter((fuse) => !due.includes(fuse));
+    for (const { x, y } of due) this.explode(x, y, events);
+  }
+
+  /** `x` and `y` are where the shot went in. */
+  private pierceBarrel(prop: Prop, x: number, y: number, events: SimEvent[]): void {
+    const centre = { x: (prop.tx + 0.5) * TILE_SIZE, y: (prop.ty + 0.5) * TILE_SIZE };
+    const heading = Math.atan2(centre.y - y, centre.x - x);
+    this.world.removeProp(prop);
+    events.push({ type: 'barrelPierced', id: prop.id });
+    const { hp } = prop;
+    this.looseBarrels.push({ id: this.nextId++, ...centre, vx: 0, vy: 0, heading, spin: 0, hp, ticksLeft: BARREL_BURN_TICKS });
+  }
+
+  /** Bounces off walls, solid props, players and villagers. */
+  private moveLooseBarrel(barrel: LooseBarrel, events: SimEvent[]): void {
+    const { thrust, friction, bounce, wobble, maxSpin, radius, hitDamage } = LOOSE_BARREL;
+    barrel.spin = Math.max(-maxSpin, Math.min(maxSpin, barrel.spin + (this.rng() - 0.5) * wobble));
+    barrel.heading += barrel.spin * DT;
+    barrel.vx = (barrel.vx + Math.cos(barrel.heading) * thrust) * friction;
+    barrel.vy = (barrel.vy + Math.sin(barrel.heading) * thrust) * friction;
+
+    // One axis at a time, to know which way to bounce.
+    let bounced = false;
+    if (this.obstaclesAt(barrel.x + barrel.vx, barrel.y, true).length > 0) {
+      barrel.vx *= -bounce;
+      bounced = true;
+    } else barrel.x += barrel.vx;
+    if (this.obstaclesAt(barrel.x, barrel.y + barrel.vy, true).length > 0) {
+      barrel.vy *= -bounce;
+      bounced = true;
+    } else barrel.y += barrel.vy;
+
+    /** Bounces off someone, if it's touching them and not already on its way out. */
+    const hits = (body: { x: number; y: number }): boolean => {
+      const [dx, dy] = [barrel.x - body.x, barrel.y - body.y];
+      const distance = Math.hypot(dx, dy) || 1;
+      const approach = (barrel.vx * dx + barrel.vy * dy) / distance;
+      if (distance > radius + BODY_HALF || approach >= 0) return false;
+      barrel.vx -= ((1 + bounce) * approach * dx) / distance;
+      barrel.vy -= ((1 + bounce) * approach * dy) / distance;
+      bounced = true;
+      return true;
+    };
+    for (const player of this.players) hits(player);
+    for (const npc of this.npcs) if (hits(npc)) this.damageNpc(npc, hitDamage, barrel.x, barrel.y, events);
+
+    if (!bounced) return;
+    // Knocked off course, roughly the way it's now going.
+    barrel.heading = Math.atan2(barrel.vy, barrel.vx) + (this.rng() - 0.5);
+    barrel.spin = (this.rng() - 0.5) * 2 * maxSpin;
   }
 
   private stepNpc(npc: Npc): void {
@@ -346,12 +445,13 @@ export class Simulation {
         if (distance > nearestDistance) continue;
         const tile = this.world.get(tx, ty);
         const prop = this.world.propAt(tx, ty);
-        if ((tile === Tile.Door || tile === Tile.DoorOpen) && !this.isDoorBlocked(tx, ty)) {
+        const seat = this.seatAt(tx, ty);
+        if ((isClosedDoor(tile) || isOpenDoor(tile)) && !this.isDoorBlocked(tx, ty)) {
           nearest = { type: 'door', tx, ty };
-        } else if (prop && isLamp(prop.kind)) {
-          nearest = { type: 'lamp', prop };
-        } else if (prop?.kind === 'chair' && !this.players.some((p) => p.seat?.propId === prop.id)) {
-          nearest = { type: 'chair', prop };
+        } else if (prop && isSwitchable(prop.kind) && !isBehind(prop, player)) {
+          nearest = { type: 'switch', prop };
+        } else if (seat && !this.players.some((p) => p.seat?.propId === seat.id)) {
+          nearest = { type: 'seat', prop: seat };
         } else {
           continue;
         }
@@ -372,10 +472,10 @@ export class Simulation {
       const { tx, ty } = target;
       this.world.toggleDoor(tx, ty);
       events.push({ type: 'doorToggled', tx, ty });
-    } else if (target?.type === 'lamp') {
+    } else if (target?.type === 'switch') {
       target.prop.on = !target.prop.on;
-      events.push({ type: 'lampToggled', id: target.prop.id });
-    } else if (target?.type === 'chair') {
+      events.push({ type: 'propToggled', id: target.prop.id });
+    } else if (target?.type === 'seat') {
       const { id, tx, ty } = target.prop;
       player.seat = { propId: id, tx, ty, fromX: player.x, fromY: player.y, settled: false };
       player.x = (tx + 0.5) * TILE_SIZE;
@@ -383,7 +483,18 @@ export class Simulation {
     }
   }
 
-  /** The chair someone is in, unless it's been destroyed. */
+  /** The chair or bed here, given either end of the bed. */
+  private seatAt(tx: number, ty: number): Prop | undefined {
+    const prop = this.world.propAt(tx, ty);
+    if (prop?.kind === 'bedFoot') return this.world.propAt(tx, ty - 1);
+    return prop?.kind === 'chair' || prop?.kind === 'bed' ? prop : undefined;
+  }
+
+  isInBed({ seat }: Player): boolean {
+    return seat !== null && this.chairOf(seat)?.kind === 'bed';
+  }
+
+  /** The chair or bed someone is in, unless it's been destroyed. */
   chairOf({ propId, tx, ty }: Seat): Prop | undefined {
     const prop = this.world.propAt(tx, ty);
     return prop?.id === propId ? prop : undefined;
@@ -452,14 +563,18 @@ export class Simulation {
       bullet.x += (bullet.vx * DT) / BULLET_SUBSTEPS;
       bullet.y += (bullet.vy * DT) / BULLET_SUBSTEPS;
       const npc = this.npcTouching(bullet);
+      const loose = this.looseBarrels.find((b) => Math.hypot(b.x - bullet.x, b.y - bullet.y) <= LOOSE_BARREL.radius + 1);
       if (explosive) {
         const prop = this.propTouching(bullet);
         const blocked = prop !== undefined && PROP_TYPES[prop.kind].solid;
-        if (npc || blocked || this.world.isSolid(toTile(bullet.x), toTile(bullet.y))) {
+        if (npc || loose || blocked || this.world.isSolid(toTile(bullet.x), toTile(bullet.y))) {
           this.explode(bullet.x, bullet.y, events);
           return false;
         }
       } else if (this.bulletHitsTile(bullet, events) || this.bulletHitsProp(bullet, events)) {
+        return false;
+      } else if (loose) {
+        loose.hp -= WEAPONS[bullet.weapon].damage; // and it explodes this tick if there's none left
         return false;
       } else if (npc) {
         // They run from where the shot came from.
@@ -487,6 +602,9 @@ export class Simulation {
       if (distance <= BLAST.radius) this.damageNpc(npc, damageAt(distance), x, y, events);
       else if (distance <= BLAST.radius * SCARE_RANGE) frighten(npc, x, y);
     }
+    for (const barrel of this.looseBarrels) {
+      if (Math.hypot(barrel.x - x, barrel.y - y) <= BLAST.radius) barrel.ticksLeft = Math.min(barrel.ticksLeft, BARREL_FUSE_TICKS);
+    }
     for (let ty = toTile(y - BLAST.radius); ty <= toTile(y + BLAST.radius); ty++) {
       for (let tx = toTile(x - BLAST.radius); tx <= toTile(x + BLAST.radius); tx++) {
         const centreX = (tx + 0.5) * TILE_SIZE;
@@ -496,7 +614,7 @@ export class Simulation {
         const damage = damageAt(distance);
         this.damageTile(tx, ty, damage, events);
         const prop = this.world.propAt(tx, ty);
-        if (prop) this.damageProp(prop, damage, centreX, centreY, events);
+        if (prop) this.damageProp(prop, damage, centreX, centreY, events, BARREL_FUSE_TICKS);
       }
     }
   }
@@ -505,19 +623,46 @@ export class Simulation {
     const tile = this.world.get(tx, ty);
     const result = this.world.damage(tx, ty, amount);
     if (result === 'damaged') events.push({ type: 'tileDamaged', tx, ty, tile });
-    if (result === 'destroyed') events.push({ type: 'tileDestroyed', tx, ty, tile });
+    if (result !== 'destroyed') return;
+    events.push({ type: 'tileDestroyed', tx, ty, tile });
+    // A sconce falls along with its wall.
+    const prop = this.world.propAt(tx, ty);
+    if (prop) this.damageProp(prop, prop.hp, (tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE, events);
   }
 
-  /** `x` and `y` are where the debris should come from. */
-  private damageProp(prop: Prop, amount: number, x: number, y: number, events: SimEvent[]): void {
+  /** `x` and `y` are where the debris should come from, and `fuseTicks` how long a barrel takes to go off. */
+  private damageProp(prop: Prop, amount: number, x: number, y: number, events: SimEvent[], fuseTicks = 0): void {
+    if (prop.kind === 'bedFoot') prop = this.world.propAt(prop.tx, prop.ty - 1) ?? prop;
     const destroyed = this.world.damageProp(prop, amount) === 'destroyed';
     events.push({ type: destroyed ? 'propDestroyed' : 'propDamaged', id: prop.id, kind: prop.kind, x, y });
+    if (destroyed && prop.kind === 'outhouse') {
+      this.releaseGas((prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.5) * TILE_SIZE, 'outhouse', events);
+    }
+    const foot = destroyed && prop.kind === 'bed' ? this.world.propAt(prop.tx, prop.ty + 1) : undefined;
+    if (foot?.kind === 'bedFoot') {
+      this.world.removeProp(foot);
+      events.push({ type: 'propDestroyed', id: foot.id, kind: foot.kind, x: (foot.tx + 0.5) * TILE_SIZE, y: (foot.ty + 0.5) * TILE_SIZE });
+    }
+    if (prop.kind !== 'barrel') return;
+    if (destroyed) {
+      this.fuses.push({ x: (prop.tx + 0.5) * TILE_SIZE, y: (prop.ty + 0.5) * TILE_SIZE, ticksLeft: fuseTicks });
+    } else if (!prop.on && this.rng() < PIERCE_CHANCE) {
+      this.pierceBarrel(prop, x, y, events);
+    } else if (!prop.on) {
+      prop.on = true;
+      this.burningBarrels.push({ prop, ticksLeft: BARREL_BURN_TICKS });
+    }
   }
 
   private bulletHitsTile(bullet: Bullet, events: SimEvent[]): boolean {
     const tx = toTile(bullet.x);
     const ty = toTile(bullet.y);
     if (!this.world.isSolid(tx, ty)) return false;
+    const sconce = this.world.propAt(tx, ty);
+    if (sconce && !isBehind(sconce, { x: bullet.x - bullet.vx, y: bullet.y - bullet.vy })) {
+      this.damageProp(sconce, WEAPONS[bullet.weapon].damage, bullet.x, bullet.y, events);
+      return true;
+    }
     events.push({ type: 'bulletHit', x: bullet.x, y: bullet.y, tile: this.world.get(tx, ty) });
     this.damageTile(tx, ty, WEAPONS[bullet.weapon].damage, events);
     return true;
@@ -538,6 +683,13 @@ export class Simulation {
     const box = propBox(prop);
     return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom ? prop : undefined;
   }
+}
+
+/** Whether a position is on the wrong side of a wall to get at the sconce on it. */
+function isBehind({ kind, tx, ty, facing }: Prop, { x, y }: { x: number; y: number }): boolean {
+  if (kind !== 'sconce') return false;
+  const { dx, dy } = facingStep(facing);
+  return (x - (tx + 0.5) * TILE_SIZE) * dx + (y - (ty + 0.5) * TILE_SIZE) * dy <= 0;
 }
 
 function propBox(prop: Prop): Box {

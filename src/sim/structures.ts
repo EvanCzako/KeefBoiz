@@ -1,3 +1,4 @@
+import { MIN_DIVIDED_SIDE, planRooms, type FloorPlan } from './rooms';
 import { randomInt, type Rng } from './rng';
 import { MAX_HP, Tile, type World } from './world';
 
@@ -25,64 +26,83 @@ const pickMaterial = (rng: Rng) => (rng() < WOOD_CHANCE ? WOOD : BRICK);
 
 const WINDOWED_CHANCE = 0.7;
 const MAX_WINDOWS = 4;
+const MAX_LARGE_WINDOWS = 7;
 const RUIN_WALL_CHANCE = 0.6;
 const RUIN_MAX_DAMAGE = 0.6; // as a fraction of a wall's hit points
 const PIER_CHANCE = 0.6;
 
-type Opening = [tx: number, ty: number];
+const DOOR_CHOICES = 5; // spots compared when picking which is nearest to `facing`
 
-/** Floors a site and its surrounding path, and calls `onWall` for each wall position. */
+/** Removes and returns a random item. */
+const takeFrom = <T>(rng: Rng, items: T[]): T => items.splice(randomInt(rng, 0, items.length - 1), 1)[0];
+
+/** Floors a site and its surrounding path, and calls `onWall` for each wall position, including those between rooms. */
 function clearSite(
   world: World,
   { x, y, width, height }: Rect,
+  { isDivider }: FloorPlan,
   interior: () => Tile,
-  onWall: (tx: number, ty: number, corner: boolean) => void,
+  onWall: (tx: number, ty: number) => void,
 ): void {
   const right = x + width - 1;
   const bottom = y + height - 1;
   for (let ty = y - 1; ty <= bottom + 1; ty++) {
     for (let tx = x - 1; tx <= right + 1; tx++) {
       const outside = tx < x || tx > right || ty < y || ty > bottom;
-      const sideWall = tx === x || tx === right;
-      const endWall = ty === y || ty === bottom;
+      const outerWall = tx === x || tx === right || ty === y || ty === bottom;
       if (outside) world.set(tx, ty, Tile.Floor);
-      else if (sideWall || endWall) onWall(tx, ty, sideWall && endWall);
+      else if (outerWall || isDivider(tx, ty)) onWall(tx, ty);
       else world.set(tx, ty, interior());
     }
   }
+}
+
+/** The outer walls that could hold a door or window, and whether each is on the main room. Leaves out corners and wherever a dividing wall joins. */
+function findOpenings({ x, y, width, height }: Rect, { isDivider, isMain }: FloorPlan): (Point & { main: boolean })[] {
+  const openings: (Point & { main: boolean })[] = [];
+  const add = (tx: number, ty: number, insideX: number, insideY: number) => {
+    if (!isDivider(insideX, insideY)) openings.push({ tx, ty, main: isMain(insideX, insideY) });
+  };
+  for (let tx = x + 1; tx < x + width - 1; tx++) {
+    add(tx, y, tx, y + 1);
+    add(tx, y + height - 1, tx, y + height - 2);
+  }
+  for (let ty = y + 1; ty < y + height - 1; ty++) {
+    add(x, ty, x + 1, ty);
+    add(x + width - 1, ty, x + width - 2, ty);
+  }
+  return openings;
 }
 
 /** `facing` is somewhere the door should tend to face, such as the middle of a village. */
 export function buildHouse(world: World, rng: Rng, site: Rect, facing?: Point): void {
   world.buildings.push(site);
   const { wall, window } = pickMaterial(rng);
-  const openings: Opening[] = []; // wall tiles that could hold a door or window
-  clearSite(
-    world,
-    site,
-    () => Tile.WoodFloor,
-    (tx, ty, corner) => {
-      world.set(tx, ty, wall);
-      if (!corner) openings.push([tx, ty]);
-    },
-  );
-
-  const takeOpening = () => openings.splice(randomInt(rng, 0, openings.length - 1), 1)[0];
-  let door = takeOpening();
-  if (facing) {
-    const distance = ([tx, ty]: Opening) => Math.hypot(tx - facing.tx, ty - facing.ty);
-    for (let i = 0; i < 4; i++) {
-      const other = takeOpening();
-      const [nearer, farther] = distance(other) < distance(door) ? [other, door] : [door, other];
-      door = nearer;
-      openings.push(farther);
-    }
+  const plan = planRooms(rng, site);
+  world.rooms.push(...plan.rooms);
+  clearSite(world, site, plan, () => Tile.WoodFloor, (tx, ty) => world.set(tx, ty, wall));
+  for (const spots of plan.doorSpots) {
+    const { tx, ty } = takeFrom(rng, spots);
+    world.set(tx, ty, Tile.InnerDoor);
   }
-  world.set(...door, Tile.Door);
+
+  // The front door always leads to the main room.
+  const openings = findOpenings(site, plan);
+  const doorSpots = openings.filter((opening) => opening.main);
+  const choices = [takeFrom(rng, doorSpots)];
+  if (facing) while (choices.length < DOOR_CHOICES && doorSpots.length > 0) choices.push(takeFrom(rng, doorSpots));
+  const distance = ({ tx, ty }: Point) => (facing ? Math.hypot(tx - facing.tx, ty - facing.ty) : 0);
+  const door = choices.reduce((best, other) => (distance(other) < distance(best) ? other : best));
+  world.set(door.tx, door.ty, Tile.Door);
+  openings.splice(openings.indexOf(door), 1);
 
   if (rng() < WINDOWED_CHANCE) {
-    const windows = randomInt(rng, 1, MAX_WINDOWS);
-    for (let i = 0; i < windows; i++) world.set(...takeOpening(), window);
+    const isLarge = Math.max(site.width, site.height) >= MIN_DIVIDED_SIDE;
+    const windows = randomInt(rng, 1, isLarge ? MAX_LARGE_WINDOWS : MAX_WINDOWS);
+    for (let i = 0; i < windows; i++) {
+      const { tx, ty } = takeFrom(rng, openings);
+      world.set(tx, ty, window);
+    }
   }
 }
 
@@ -90,10 +110,10 @@ export function buildHouse(world: World, rng: Rng, site: Rect, facing?: Point): 
 export function buildRuin(world: World, rng: Rng, site: Rect): void {
   world.buildings.push(site);
   const { wall } = pickMaterial(rng);
-  const openings: Opening[] = [];
+  const plan = planRooms(rng, site);
+  world.rooms.push(...plan.rooms);
   const rubble = () => (rng() < 0.55 ? Tile.WoodFloor : Tile.Floor);
-  clearSite(world, site, rubble, (tx, ty, corner) => {
-    if (!corner) openings.push([tx, ty]);
+  clearSite(world, site, plan, rubble, (tx, ty) => {
     if (rng() < RUIN_WALL_CHANCE) {
       world.set(tx, ty, wall);
       world.damage(tx, ty, randomInt(rng, 0, Math.floor(MAX_HP[wall] * RUIN_MAX_DAMAGE)));
@@ -101,8 +121,11 @@ export function buildRuin(world: World, rng: Rng, site: Rect): void {
       world.set(tx, ty, rubble());
     }
   });
-  // However the walls fell, there is always a way in.
-  world.set(...openings[randomInt(rng, 0, openings.length - 1)], Tile.Floor);
+  // However the walls fell, there is always a way into each room.
+  const entrance = takeFrom(rng, findOpenings(site, plan).filter((opening) => opening.main));
+  for (const { tx, ty } of [entrance, ...plan.doorSpots.map((spots) => takeFrom(rng, spots))]) {
+    world.set(tx, ty, Tile.Floor);
+  }
 }
 
 /** An uneven oval of water filling the site, sometimes with a pier. */

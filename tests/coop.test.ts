@@ -31,15 +31,16 @@ function play(host: HostSession) {
   return { joined, hostLink, guestLink, guest: joined[0] };
 }
 
-/** What both players should agree on. Positions of npcs are rounded on the way. */
+/** What both players should agree on. Positions of npcs are rounded to two decimals on the way. */
 const state = ({ sim }: HostSession | GuestSession) => ({
   tiles: Array.from({ length: 96 * 96 }, (_, i) => [sim.world.get(i % 96, Math.floor(i / 96)), sim.world.getHp(i % 96, Math.floor(i / 96))]),
   props: [...sim.world.props].map(({ id, hp, on }) => [id, hp, on]),
   players: sim.players,
   bullets: sim.bullets,
   grenades: sim.grenades,
+  looseBarrels: sim.looseBarrels,
   gasClouds: sim.gasClouds,
-  npcs: sim.npcs.map((npc) => [npc.id, npc.hp, Math.round(npc.x), npc.sickness.retchTicks]),
+  npcs: sim.npcs.map((npc) => [npc.id, npc.hp, Math.round(npc.x * 100), npc.sickness.retchTicks]),
 });
 
 /** Lets the guest catch up with everything sent so far. */

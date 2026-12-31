@@ -10,12 +10,34 @@ const CAN_COLORS = [
   { L: '#7fae8a', l: '#5b8a69', g: '#4a7557', k: '#375a43', d: '#2d4a38' }, // green
 ];
 
+export const BLANKETS = [
+  { L: '#d8685e', l: '#b34a48', d: '#8a3539' }, // red
+  { L: '#6f98d0', l: '#4d74ad', d: '#385788' }, // blue
+  { L: '#7fae7a', l: '#5b8a5e', d: '#426a49' }, // green
+];
+const BOULDER_VARIANTS = 4;
+const STUMP_VARIANTS = 2;
+const LOG_VARIANTS = 2;
+const MUSHROOM_VARIANTS = 3;
+const REED_VARIANTS = 3;
+const LILY_VARIANTS = 4;
+
 const TABLE_VARIANTS = 3;
 
-export const lampTexture = (kind: PropKind, on: boolean) => `${kind}-${on ? 'on' : 'off'}`;
+const WARDROBE_WOODS = [
+  { L: '#a8703f', l: '#87532e', d: '#673c22', k: '#4a2a1a', h: '#e8c477' }, // warm brown
+  { L: '#8b7f78', l: '#6b605b', d: '#504743', k: '#3a3331', h: '#c9ced8' }, // ashen
+];
+
+/** For lamps switched on or off, and fridges open or closed. */
+export const switchTexture = (kind: PropKind, on: boolean, facing: Facing = 'down') =>
+  `${kind}-${kind === 'sconce' ? `${facing}-` : ''}${on ? 'on' : 'off'}`;
 const chairTexture = (facing: Facing) => `chair-${facing}`;
 export const CAMPFIRE_FRAMES = 4;
 export const campfireTexture = (frame: number) => `campfire-${frame % CAMPFIRE_FRAMES}`;
+
+/** `size` is 0 at first, then 1 as the barrel gets close to exploding. */
+export const barrelFlameTexture = (size: number, frame: number) => `barrelFlame-${size}-${frame % CAMPFIRE_FRAMES}`;
 
 export const PROP_DEBRIS_COLORS: Record<PropKind, string> = {
   trashCan: '#a3a9b6',
@@ -27,20 +49,42 @@ export const PROP_DEBRIS_COLORS: Record<PropKind, string> = {
   table: '#c08550',
   chair: '#b5793f',
   floorLamp: '#f3d9a0',
+  wardrobe: '#87532e',
+  fridge: '#dfe9ee',
+  sconce: '#ffe08a',
+  barrel: '#d9503f',
+  bed: '#f0ece0',
+  bedFoot: '#f0ece0',
+  outhouse: '#a68a64',
+  boulder: '#8b90a5',
+  stump: '#b98d5c',
+  log: '#8a6542',
+  mushroom: '#7fe0d8',
+  reeds: '#7a9a4e',
+  lilyPad: '#5fa05a',
   tree: '#8a6542',
   deadTree: '#8c8078',
 };
 
 /** The texture for a prop, given a random number that picks among its looks. */
 export function propTexture({ kind, facing }: Prop, random: number): string {
-  if (isLamp(kind)) return lampTexture(kind, true);
+  if (isLamp(kind)) return switchTexture(kind, true, facing);
+  if (kind === 'bed' || kind === 'bedFoot') return `${kind}-${random % BLANKETS.length}`;
+  if (kind === 'boulder') return `boulder-${random % BOULDER_VARIANTS}`;
+  if (kind === 'stump') return `stump-${random % STUMP_VARIANTS}`;
+  if (kind === 'log') return `log-${random % LOG_VARIANTS}`;
+  if (kind === 'mushroom') return `mushroom-${random % MUSHROOM_VARIANTS}`;
+  if (kind === 'reeds') return `reeds-${random % REED_VARIANTS}`;
+  if (kind === 'lilyPad') return `lilyPad-${random % LILY_VARIANTS}`;
+  if (kind === 'fridge' || kind === 'outhouse') return switchTexture(kind, false);
+  if (kind === 'wardrobe') return `wardrobe-${random % WARDROBE_WOODS.length}`;
   if (kind === 'table') return `table-${random % TABLE_VARIANTS}`;
   if (kind === 'chair') return chairTexture(facing);
   if (kind === 'tree') return treeTexture(random);
   if (kind === 'deadTree') return deadTreeTexture(random);
   if (kind === 'bush') return `bush-${random % BUSH_VARIANTS}`;
   if (kind === 'campfire') return campfireTexture(0);
-  if (kind === 'crate' || kind === 'well') return kind;
+  if (kind === 'crate' || kind === 'well' || kind === 'barrel') return kind;
   return `trashCan-${random % CAN_COLORS.length}`;
 }
 
@@ -53,8 +97,15 @@ interface Art {
 
 export const PROP_ART: Art[] = [
   ...[true, false].flatMap((on): Art[] => [
-    { key: lampTexture('lamp', on), width: 12, height: 40, paint: (ctx) => drawLamp(ctx, on) },
-    { key: lampTexture('floorLamp', on), width: 12, height: 26, paint: (ctx) => drawFloorLamp(ctx, on) },
+    { key: switchTexture('lamp', on), width: 12, height: 40, paint: (ctx) => drawLamp(ctx, on) },
+    { key: switchTexture('floorLamp', on), width: 12, height: 26, paint: (ctx) => drawFloorLamp(ctx, on) },
+    { key: switchTexture('fridge', on), width: 28, height: 25, paint: (ctx) => drawFridge(ctx, on) },
+    ...(['down', 'left', 'right'] as const).map((facing) => ({
+      key: switchTexture('sconce', on, facing),
+      width: 10,
+      height: 11,
+      paint: (ctx: CanvasRenderingContext2D) => drawSconce(ctx, on, facing),
+    })),
   ]),
   ...Array.from({ length: TABLE_VARIANTS }, (_, i) => ({
     key: `table-${i}`,
@@ -68,7 +119,27 @@ export const PROP_ART: Art[] = [
     height: 16,
     paint: (ctx: CanvasRenderingContext2D) => drawChair(ctx, facing),
   })),
+  ...WARDROBE_WOODS.map((colors, i) => ({
+    key: `wardrobe-${i}`,
+    width: 16,
+    height: 25,
+    paint: (ctx: CanvasRenderingContext2D) => drawWardrobe(ctx, colors),
+  })),
+  ...BLANKETS.flatMap((blanket, i): Art[] => [
+    { key: `bed-${i}`, width: 16, height: 24, paint: drawBedHead },
+    { key: `bedFoot-${i}`, width: 16, height: 20, paint: (ctx) => drawBedFoot(ctx, blanket) },
+  ]),
+  ...[false, true].map((open): Art => ({ key: switchTexture('outhouse', open), width: 28, height: 32, paint: (ctx) => drawOuthouse(ctx, open) })),
+  ...variants('boulder', BOULDER_VARIANTS, 18, 15, drawBoulder),
+  ...variants('stump', STUMP_VARIANTS, 16, 13, drawStump),
+  ...variants('log', LOG_VARIANTS, 18, 12, drawLog),
+  ...variants('mushroom', MUSHROOM_VARIANTS, 13, 11, drawMushrooms),
+  ...variants('reeds', REED_VARIANTS, 14, 19, drawReeds),
+  ...variants('lilyPad', LILY_VARIANTS, 15, 10, drawLilyPads),
+  { key: 'spore-pool', width: 44, height: 32, paint: (ctx) => drawLight(ctx, 44, 32, 0.28, 5, '90, 215, 205') },
+  { key: 'spore-halo', width: 18, height: 18, paint: (ctx) => drawLight(ctx, 18, 18, 0.4, 5, '120, 240, 225') },
   { key: 'crate', width: 14, height: 16, paint: drawCrate },
+  { key: 'barrel', width: 14, height: 18, paint: drawBarrel },
   { key: 'well', width: 18, height: 26, paint: drawWell },
   ...Array.from({ length: CAMPFIRE_FRAMES }, (_, i) => ({
     key: campfireTexture(i),
@@ -76,10 +147,19 @@ export const PROP_ART: Art[] = [
     height: 18,
     paint: (ctx: CanvasRenderingContext2D) => drawCampfire(ctx, i),
   })),
+  ...[0, 1].flatMap((size) =>
+    Array.from({ length: CAMPFIRE_FRAMES }, (_, i) => ({
+      key: barrelFlameTexture(size, i),
+      width: 8,
+      height: 13,
+      paint: (ctx: CanvasRenderingContext2D) => drawBarrelFlame(ctx, size, i),
+    })),
+  ),
   { key: 'light-pool', width: 112, height: 80, paint: (ctx) => drawLight(ctx, 112, 80, 0.3) },
   // White, to be tinted. For lighting up the darkness, where the other two add colour on top.
   { key: 'glow', width: 192, height: 144, paint: (ctx) => drawLight(ctx, 192, 144, 1, 12, '255, 255, 255') },
   { key: 'light-halo', width: 30, height: 30, paint: (ctx) => drawLight(ctx, 30, 30, 0.45) },
+  { key: 'cold-halo', width: 30, height: 30, paint: (ctx) => drawLight(ctx, 30, 30, 0.1, 5, '90, 190, 255') },
   ...CAN_COLORS.map((colors, i) => ({
     key: `trashCan-${i}`,
     width: 14,
@@ -111,6 +191,304 @@ function drawTrashCan(ctx: CanvasRenderingContext2D, colors: Record<string, stri
     '..okkkkkkkdo..',
     '..oLggkggkdo..',
     '..oddddddddo..',
+    '...oooooooo...',
+  ]);
+}
+
+function variants(
+  name: string,
+  count: number,
+  width: number,
+  height: number,
+  paint: (ctx: CanvasRenderingContext2D, variant: number) => void,
+): Art[] {
+  return Array.from({ length: count }, (_, i) => ({ key: `${name}-${i}`, width, height, paint: (ctx) => paint(ctx, i) }));
+}
+
+/** The headboard, against the wall, with a pillow and the top of the sheet. */
+function drawBedHead(ctx: CanvasRenderingContext2D): void {
+  drawPixels(ctx, { ...FURNITURE, w: '#f6f2e8', s: '#d6d0c4', e: '#b4ada2' }, [
+    '.oooooooooooooo.',
+    'oLLLLLLLLLLLLLLo',
+    'oLlllllllllllldo',
+    'oLlkkkkkkkkkkldo',
+    'oLlklllllllldldo',
+    'oLlklllllllldldo',
+    'oLlddddddddddldo',
+    'oddddddddddddddo',
+    'oooooooooooooooo',
+    'owwwwwwwwwwwwwso',
+    'oweeeeeeeeeeeeso',
+    'oewwwwwwwwwwwweo',
+    'oewwwwwwwwwwwseo',
+    'oewwwwwwwwwwwseo',
+    'oewwwwwwwwwwwseo',
+    'oewwwwwwwwwwwseo',
+    'oesssssssssssseo',
+    'oweeeeeeeeeeeeso',
+    'owwwwwwwwwwwwwso',
+    'owwwwwwwwwwwwwso',
+    'owwwwwwwwwwwwwso',
+    'owwwwwwwwwwwwwso',
+    'owwwwwwwwwwwwwso',
+    'owwwwwwwwwwwwwso',
+  ]);
+}
+
+/** The blanket, turned down at the top, and the footboard. */
+function drawBedFoot(ctx: CanvasRenderingContext2D, blanket: { L: string; l: string; d: string }): void {
+  drawPixels(ctx, { ...blanket, o: OUTLINE, w: '#f6f2e8', s: '#d6d0c4', T: FURNITURE.L, t: FURNITURE.l, k: FURNITURE.d }, [
+    'owwwwwwwwwwwwwwo',
+    'owwwwwwwwwwwwwso',
+    'osssssssssssssso',
+    'oddddddddddddddo',
+    'oLLLLLLLLLLLLldo',
+    'oLlllllllllllldo',
+    'oLlldllllldllldo',
+    'oLlllllllllllldo',
+    'oLllllldlllllldo',
+    'oLlllllllllllldo',
+    'oLlldllllldllldo',
+    'oLlllllllllllldo',
+    'oLllllldlllllldo',
+    'oddddddddddddddo',
+    'oooooooooooooooo',
+    'oTTTTTTTTTTTTTTo',
+    'oTttttttttttttko',
+    'okkkkkkkkkkkkkko',
+    'oooooooooooooooo',
+    '.oo..........oo.',
+  ]);
+}
+
+/** Open, the door is swung out to the right, like a fridge's. The hut stays in the middle. */
+function drawOuthouse(ctx: CanvasRenderingContext2D, open: boolean): void {
+  const colors = {
+    o: OUTLINE,
+    R: '#6d7f8c', // tin roof
+    r: '#53636f',
+    q: '#3e4b56',
+    L: '#c2a67c', // planks: light, main, shaded, gaps
+    l: '#a68a64',
+    d: '#7d654a',
+    k: '#5f4a35',
+    b: '#1c151b', // dark inside
+    w: '#e6dfcf', // the seat
+    s: '#b3aa98',
+  };
+  const roof = [
+    '......oooooo......',
+    '....ooRRRRRRoo....',
+    '..ooRRRRRRRRrroo..',
+    'ooRRRRrRRrRRrrrroo',
+    'oRRrRRrRRrRRrrrqqo',
+    'oqqqqqqqqqqqqqqqqo',
+    'oooooooooooooooooo',
+  ];
+  const wall = (middle: string) => `.oL${middle}do.`;
+  const closed = [
+    wall('kkkkkkkkkkkk'),
+    wall('kLllkllkllLk'),
+    wall('kLllkbbkllLk'), // a moon cut in the door
+    wall('kLllbbkkllLk'),
+    wall('kLllbbkkllLk'),
+    wall('kLllkbbkllLk'),
+    ...Array.from({ length: 5 }, () => wall('kLllkllkllLk')),
+    wall('kLllkllkloLk'), // the handle
+    wall('kLllkllkloLk'),
+    ...Array.from({ length: 6 }, () => wall('kLllkllkllLk')),
+  ];
+  const inside = [
+    wall('kkkkkkkkkkkk'),
+    ...Array.from({ length: 9 }, () => wall('kbbbbbbbbbbk')),
+    wall('kbbbbbbbbbbk'),
+    wall('kwwwwwwwwwwk'),
+    wall('kwwoooooowwk'),
+    wall('kwoobbbboowk'),
+    wall('kwwoooooowwk'),
+    wall('kssssssssssk'),
+    wall('kddkddkddkdk'),
+    wall('kddkddkddkdk'),
+    wall('kddkddkddkdk'),
+  ];
+  const base = [wall('dddddddddddd'), '.okkkkkkkkkkkkkko.', '.oooooooooooooooo.', '.oo............oo.'];
+  drawPixels(ctx, colors, [...roof, ...(open ? inside : closed), ...base], 5, 1);
+  if (!open) return;
+  const door = ['oooooo', ...Array.from({ length: 19 }, (_, i) => (i > 9 && i < 12 ? 'Llklbo' : 'Llkldo')), 'oooooo'];
+  drawPixels(ctx, colors, door, 20, 8);
+}
+
+/** A lump of rock, lit from the top left. Some are mossy. */
+function drawBoulder(ctx: CanvasRenderingContext2D, variant: number): void {
+  const rng = createRng(variant + 900);
+  const phase = rng() * 6;
+  const shades = ['#4a4e60', '#5f6478', '#787d92', '#959ab0', '#b6bbcd'];
+  const [width, height] = [18, 15];
+  const isRock = (x: number, y: number) => {
+    const [dx, dy] = [(x + 0.5 - 9) / 8.6, (y + 0.5 - 8.2) / 6.6];
+    const angle = Math.atan2(dy, dx);
+    return y < height && Math.hypot(dx, dy) < 0.93 + 0.07 * Math.sin(3 * angle + phase) && y < 14;
+  };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!isRock(x, y)) continue;
+      const isEdge = !isRock(x - 1, y) || !isRock(x + 1, y) || !isRock(x, y - 1) || !isRock(x, y + 1);
+      const light = 3.6 - (x / width) * 2 - (y / height) * 2.6 + (rng() - 0.5) * 0.9;
+      const mossy = variant % 2 === 1 && y < 5 + Math.sin(x + phase) * 1.6;
+      ctx.fillStyle = isEdge
+        ? OUTLINE
+        : mossy
+          ? light > 2 ? '#7a9765' : '#56704f'
+          : shades[Math.max(0, Math.min(4, Math.round(light + 0.4)))];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  // A crack
+  ctx.fillStyle = shades[0];
+  let x = 7 + Math.floor(rng() * 4);
+  for (let y = 6; y < 11; y++) {
+    ctx.fillRect(x, y, 1, 1);
+    x += Math.floor(rng() * 3) - 1;
+  }
+}
+
+function drawStump(ctx: CanvasRenderingContext2D, variant: number): void {
+  const colors = { o: OUTLINE, L: '#e2bd88', l: '#c99a66', r: '#a17648', b: '#8a6542', B: '#a57d55', k: '#5a3d28', g: '#6f9a58', G: '#4f7a46' };
+  drawPixels(ctx, colors, [
+    '...oooooooooo...',
+    '..oLLLLLLLLlo...',
+    '.oLlrrrrrrllLo..',
+    '.oLrLLllLLrllo..',
+    '.oLrLrrrLlrllo..',
+    '.oLlrLLLlrllbo..',
+    '.oBllrrrrllbko..',
+    '.oBbbllllbbkko..',
+    '.oBbkbbbbkbbko..',
+    'ooBbkbBbbkbbkoo.',
+    'oBbbkbBbbkbbbkko',
+    'okbkoobbkoobbkko',
+    '.ooo..ooo..oooo.',
+  ]);
+  if (variant === 0) return;
+  // Moss, and a shoot of new growth
+  drawPixels(ctx, colors, ['gg.....', 'gGg....', '.gG....', '..g....'], 1, 6);
+  drawPixels(ctx, colors, ['.g.g', '..g.', '..G.'], 8, 0);
+}
+
+/** Lying on its side, with the cut end to the right. */
+function drawLog(ctx: CanvasRenderingContext2D, variant: number): void {
+  const colors = { o: OUTLINE, L: '#a57d55', l: '#8a6542', d: '#6b4a2e', k: '#4d3422', E: '#e2bd88', e: '#c99a66', r: '#a17648', g: '#6f9a58', G: '#4f7a46' };
+  drawPixels(ctx, colors, [
+    '..ooooooooooooo...',
+    '.oLLLLLLLLLLLooo..',
+    'oLLllLLLllLLoEEeo.',
+    'oLllllkkllloEerreo',
+    'olllkkllllloErEEro',
+    'olkkllllkkloErEero',
+    'oldllllllldoEreero',
+    'odllkkkllddoeerreo',
+    'oddddddkkdddoeeeo.',
+    '.okkkkkkkkkkkooo..',
+    '..ooooooooooooo...',
+    '..................',
+  ]);
+  if (variant === 1) drawPixels(ctx, colors, ['.ggg..gg.', 'gGgGggGg.', '.G..GG...'], 2, 1);
+}
+
+/** Two or three together, with spotted caps. */
+function drawMushrooms(ctx: CanvasRenderingContext2D, variant: number): void {
+  const caps = [
+    { C: '#8ff0e4', c: '#4db9b8', d: '#2f7f8c' },
+    { C: '#c9b4ff', c: '#8f78d8', d: '#5f4ba6' },
+    { C: '#8fe0ff', c: '#4f9fd6', d: '#356fa6' },
+  ];
+  const colors = { ...caps[variant], o: OUTLINE, w: '#f2f6ea', s: '#b8c2b4' };
+  drawPixels(ctx, colors, [
+    '...oooo......',
+    '..oCCcco.....',
+    '.oCwCccdo....',
+    'oCCCcwcddooo.',
+    'occcccdddoCco',
+    '.oooosooocwco',
+    '...owso.oooo.',
+    '...owso..oso.',
+    '...owso..oso.',
+    '...owsso.oo..',
+    '....ooo......',
+  ]);
+}
+
+/** Tall stems standing in the water, some with brown heads. */
+function drawReeds(ctx: CanvasRenderingContext2D, variant: number): void {
+  const rng = createRng(variant + 950);
+  const fill = (color: string, x: number, y: number, width: number, height: number) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, width, height);
+  };
+  fill('#5b9fb8', 1, 17, 12, 1); // ripples around the stems
+  // Spaced so that the outlines don't swallow the stems
+  for (let i = 0; i < 4; i++) {
+    const x = 1 + i * 3 + Math.floor(rng() * 2);
+    const top = 3 + Math.floor(rng() * 7);
+    const [light, dark] = rng() < 0.5 ? ['#a9c86a', '#74964a'] : ['#8db35a', '#5f8442'];
+    fill('#34502f', x + 1, top + 2, 1, 16 - top); // the shaded side
+    fill(dark, x, top, 1, 18 - top);
+    fill(light, x, top, 1, 9);
+    if (i % 2 === variant % 2) {
+      fill(OUTLINE, x - 1, top - 1, 3, 5);
+      fill('#a86f42', x, top - 1, 1, 4);
+      fill('#cf9860', x, top - 1, 1, 2);
+    }
+  }
+}
+
+function drawLilyPads(ctx: CanvasRenderingContext2D, variant: number): void {
+  const colors = { o: '#1c4a44', L: '#86c46e', l: '#5fa05a', d: '#437a4b', p: '#f3b6d2', P: '#ffe6f2', y: '#f5d060' };
+  drawPixels(ctx, colors, [
+    '...ooooo.......',
+    '.ooLLLlloo.....',
+    'oLLLlLldd......',
+    'oLlllldd..ooo..',
+    'olLlldlllooLlo.',
+    '.ollllllooLlldo',
+    '..oooooo.olldo.',
+    '..........ooo..',
+  ], 0, variant % 2);
+  if (variant < 2) return;
+  drawPixels(ctx, colors, ['.p.p.', 'pPyPp', '.pPp.'], 3, 1 + (variant % 2));
+}
+
+/** Red, with a yellow warning label showing a flame. */
+function drawBarrel(ctx: CanvasRenderingContext2D): void {
+  const colors = {
+    o: OUTLINE,
+    L: '#f07a62', // light, main, shaded, darkest
+    l: '#d0453a',
+    d: '#a03029',
+    k: '#74211f',
+    m: '#b8bfcc', // the cap
+    y: '#f5c542',
+    s: '#c98f2a',
+    f: '#2b1a1c', // the flame
+  };
+  drawPixels(ctx, colors, [
+    '....oooooo....',
+    '..ooLLLLlloo..',
+    '.oLLlllmmlddo.',
+    '.oLlllllllddo.',
+    '.okddddddddko.',
+    '.ookkkkkkkkoo.',
+    '.oLllllllllko.',
+    '.oLLlllllldko.',
+    '.oyyyyfyyyyso.',
+    '.oyyyffyyyyso.',
+    '.oyyyfffyyyso.',
+    '.oyyffffyyyso.',
+    '.oyyyffyyyyso.',
+    '.oLLlllllldko.',
+    '.oLllllllldko.',
+    '.okkkkkkkkkko.',
+    '..okddddddko..',
     '...oooooooo...',
   ]);
 }
@@ -212,6 +590,24 @@ function drawCampfire(ctx: CanvasRenderingContext2D, frame: number): void {
   });
 }
 
+/** Licking out of the cap, from the bottom of the picture up. */
+function drawBarrelFlame(ctx: CanvasRenderingContext2D, size: number, frame: number): void {
+  const heights = [
+    [0, 2, 5, 7, 4, 1],
+    [1, 4, 7, 5, 2, 0],
+    [0, 3, 6, 8, 3, 2],
+    [2, 3, 8, 6, 4, 0],
+  ][frame];
+  heights.forEach((base, i) => {
+    const height = base === 0 ? 0 : base + size * 4;
+    for (const [color, part] of [['#e2542f', 1], ['#ff9a3c', 0.7], ['#ffe58a', 0.35]] as const) {
+      const tall = Math.floor(height * part);
+      ctx.fillStyle = color;
+      ctx.fillRect(1 + i, 13 - tall, 1, tall);
+    }
+  });
+}
+
 function drawLamp(ctx: CanvasRenderingContext2D, on: boolean): void {
   const fill = (color: string, x: number, y: number, width: number, height: number) => {
     ctx.fillStyle = color;
@@ -242,6 +638,47 @@ function drawLamp(ctx: CanvasRenderingContext2D, on: boolean): void {
   fill(on ? '#ffd76a' : '#4f5560', 3, 4, 6, 6);
   fill(on ? '#fffbe0' : '#6b7280', 4, 5, 3, 3);
   fill(dark, 3, 10, 6, 1);
+}
+
+/** A small lantern, flat against a wall or sticking out to one side of it. */
+function drawSconce(ctx: CanvasRenderingContext2D, on: boolean, facing: Facing): void {
+  const colors = {
+    o: OUTLINE,
+    m: '#76839a', // iron
+    k: '#4b5566',
+    L: on ? '#fffbe0' : '#8b93a1', // glass
+    l: on ? '#ffd76a' : '#5f6775',
+    d: on ? '#f0a94a' : '#4a515d',
+  };
+  const front = [
+    '....oo....',
+    '...ommo...',
+    '..ommkko..',
+    '.oooooooo.',
+    '..oLLldo..',
+    '..oLLldo..',
+    '..oLlldo..',
+    '..oLlldo..',
+    '.oooooooo.',
+    '..ommkko..',
+    '...oooo...',
+  ];
+  // The wall is to its left.
+  const right = [
+    'oooooo....',
+    'ommmmmo...',
+    'oooommko..',
+    'o.oooooooo',
+    '...oLldo..',
+    '...oLldo..',
+    '...oLldo..',
+    '...oLldo..',
+    '..oooooooo',
+    '...ommko..',
+    '....ooo...',
+  ];
+  const left = right.map((row) => [...row].reverse().join(''));
+  drawPixels(ctx, colors, facing === 'left' ? left : facing === 'right' ? right : front);
 }
 
 function drawFloorLamp(ctx: CanvasRenderingContext2D, on: boolean): void {
@@ -311,6 +748,114 @@ function drawTable(ctx: CanvasRenderingContext2D, variant: number): void {
       'rrrrrrrrr',
     ], 3, 3);
   }
+}
+
+function drawWardrobe(ctx: CanvasRenderingContext2D, colors: Record<string, string>): void {
+  drawPixels(ctx, { ...colors, o: OUTLINE }, [
+    '.oooooooooooooo.',
+    'oLLLLLLLLLLLLLLo',
+    'oLlllllllllllldo',
+    'oddddddddddddddo',
+    'oooooooooooooooo',
+    '.oLLLLLooLLLLLo.',
+    '.oLllldooLllldo.',
+    '.oLkkkdooLkkkdo.',
+    '.oLklldooLklldo.',
+    '.oLklldooLklldo.',
+    '.oLklldooLklldo.',
+    '.oLklldooLklldo.',
+    '.oLllhdooLhlldo.',
+    '.oLllhdooLhlldo.',
+    '.oLllldooLllldo.',
+    '.oLkkkdooLkkkdo.',
+    '.oLklldooLklldo.',
+    '.oLklldooLklldo.',
+    '.oLllldooLllldo.',
+    '.oddddddddddddo.',
+    'oooooooooooooooo',
+    'oLlllllllllllldo',
+    'okkkkkkkkkkkkkko',
+    'oooooooooooooooo',
+    '.oo..........oo.',
+  ]);
+}
+
+/** Open, the door is swung out to the right, showing the shelves on its inside. The body stays in the middle. */
+function drawFridge(ctx: CanvasRenderingContext2D, open: boolean): void {
+  const colors = {
+    o: OUTLINE,
+    L: '#f4f8f8', // enamel: light, main, shaded
+    l: '#d3dee3',
+    d: '#9fb0ba',
+    k: '#70808b',
+    h: '#59656f', // handles
+    I: '#e4f8ff', // lit inside
+    i: '#a9e2fb',
+    s: '#5fa9cf', // shelves
+    r: '#d8574a',
+    g: '#6fae52',
+    y: '#f0c552',
+    w: '#ffffff',
+  };
+  const top = [
+    '.oooooooooooo.',
+    'oLLLLLLLLLLLLo',
+    'oLLLLLLLLLLLdo',
+    'oddddddddddddo',
+    'oLlllllllllldo',
+    'oLhllllllllldo',
+    'oLhllllllllldo',
+    'oLlllllllllldo',
+    'oddddddddddddo',
+    'oooooooooooooo',
+  ];
+  const closed = [
+    'oLLLLLLLLLLLdo',
+    'oLhllllllllldo',
+    'oLhllllllllldo',
+    'oLhllllllllldo',
+    'oLhllllllllldo',
+    ...Array.from({ length: 6 }, () => 'oLlllllllllldo'),
+    'oddddddddddddo',
+    'okkkkkkkkkkkko',
+    'oooooooooooooo',
+    '.oo........oo.',
+  ];
+  const inside = [
+    'oIIIIIIIIIIIIo',
+    'oIiwwirriiyyIo',
+    'oIiwwirriiyyIo',
+    'osssssssssssso',
+    'oIIIIIIIIIIIIo',
+    'oIiggiiiwwriIo',
+    'oIggggiiwwriIo',
+    'osssssssssssso',
+    'oIiiiiiiiiiiIo',
+    'oIiyyyirrggiIo',
+    'osssssssssssso',
+    'oddddddddddddo',
+    'okkkkkkkkkkkko',
+    'oooooooooooooo',
+    '.oo........oo.',
+  ];
+  const door = [
+    'ooooooo',
+    'Llllldo',
+    'Liwyido',
+    'Liwyido',
+    'Lssssdo',
+    'Liiiido',
+    'Lirgido',
+    'Lirgido',
+    'Lssssdo',
+    'Liiiido',
+    'Liiiido',
+    'Llllldo',
+    'ddddddo',
+    'ooooooo',
+  ];
+  drawPixels(ctx, colors, [...top, ...(open ? inside : closed)], 7, 0);
+  if (open) drawPixels(ctx, colors, door, 21, 10);
 }
 
 /** Facing away shows the back of the backrest; facing the viewer shows the seat. */

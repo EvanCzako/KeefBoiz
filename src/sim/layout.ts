@@ -29,6 +29,9 @@ const STRAY_RUINS = [1, 2] as const;
 const STRAY_LAKES = [0, 2] as const;
 
 const HOUSE_SIZE = [5, 8] as const;
+const LARGE_CHANCE = 0.4; // if there's space
+const LARGE_LENGTH = [9, 13] as const; // of the longer side
+const LARGE_DEPTH = [6, 10] as const; // of the shorter side
 const LAKE_WIDTH = [7, 12] as const;
 const LAKE_HEIGHT = [6, 9] as const;
 const MIN_OPEN_FRACTION = 0.6; // how much of a site must already be cave floor
@@ -83,14 +86,22 @@ export function placeStructures(world: World, rng: Rng, spawn: Point, clearings:
   const houseSize = (): [number, number] => [randomInt(rng, ...HOUSE_SIZE), randomInt(rng, ...HOUSE_SIZE)];
   const lakeSize = (): [number, number] => [randomInt(rng, ...LAKE_WIDTH), randomInt(rng, ...LAKE_HEIGHT)];
 
+  const largeSize = (): [number, number] => {
+    const length = randomInt(rng, ...LARGE_LENGTH);
+    const depth = Math.min(length, randomInt(rng, ...LARGE_DEPTH));
+    return rng() < 0.5 ? [length, depth] : [depth, length];
+  };
+  const findBuildingSite = (near?: Clearing) =>
+    (rng() < LARGE_CHANCE ? findSite(largeSize, near) : null) ?? findSite(houseSize, near);
+
   const addHouse = (near?: Clearing) => {
-    const site = findSite(houseSize, near);
+    const site = findBuildingSite(near);
     if (!site) return;
     buildHouse(world, rng, site, near);
     layout.buildings.push(site);
   };
   const addRuin = (near?: Clearing) => {
-    const site = findSite(houseSize, near);
+    const site = findBuildingSite(near);
     if (!site) return;
     buildRuin(world, rng, site);
     layout.ruins.push(site);

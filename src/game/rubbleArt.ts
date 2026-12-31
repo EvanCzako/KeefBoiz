@@ -1,5 +1,6 @@
 import { createRng } from '../sim/rng';
 import type { PropKind } from '../sim/props';
+import { BLANKETS } from './propArt';
 import { SPECIES } from './treeArt';
 
 // What's left on the ground where a prop was destroyed. Purely for show: people
@@ -25,7 +26,7 @@ const STONE: Shade[] = [['#73788c', '#a2a8bd'], ['#5b5f74', '#8b90a5']];
 const IRON: Shade[] = [['#4b5566', '#76839a']];
 const BRASS: Shade[] = [['#a98a52', '#d3b67a']];
 
-/** Trash cans and trees have one for each colour they come in, in the order of their textures. */
+/** Trash cans, wardrobes, beds and trees have one for each colour they come in, in the order of their textures. */
 const RUBBLE: Record<PropKind, Rubble[]> = {
   trashCan: ([['#777d8d', '#b4bac6'], ['#4a7557', '#7fae8a']] as const).map((metal) => ({
     sticks: [3, metal],
@@ -39,6 +40,35 @@ const RUBBLE: Record<PropKind, Rubble[]> = {
   campfire: [{ sticks: [3, ['#33262a', '#5a4038']], chunks: [4, ...STONE], specks: [9, ['#5c5660', '#5c5660'], ['#8a8490', '#8a8490'], ['#e2542f', '#e2542f']] }],
   table: [{ sticks: [6, ...WOOD], chunks: [3, ...WOOD], specks: [5, WOOD[0]] }],
   chair: [{ sticks: [5, ...WOOD], chunks: [1, ...WOOD], specks: [4, WOOD[0]] }],
+  wardrobe: ([['#87532e', '#a8703f'], ['#6b605b', '#8b7f78']] as const).map((wood) => ({
+    sticks: [7, wood],
+    chunks: [3, wood],
+    specks: [7, ['#b84a4a', '#b84a4a'], ['#5f7fb8', '#5f7fb8'], ['#d8d2c4', '#d8d2c4']], // and some of the clothes
+  })),
+  fridge: [
+    {
+      sticks: [2, ['#70808b', '#9fb0ba']],
+      chunks: [8, ['#d3dee3', '#f4f8f8'], ['#9fb0ba', '#d3dee3']],
+      specks: [8, ['#a9e2fb', '#a9e2fb'], ['#d8574a', '#d8574a'], ['#6fae52', '#6fae52']],
+    },
+  ],
+  ...(() => {
+    const beds: Rubble[] = BLANKETS.map(({ l, L }) => ({
+      sticks: [4, ...WOOD],
+      chunks: [4, [l, L], ['#d8d2c4', '#f4f0e6']],
+      specks: [8, ['#f4f0e6', '#f4f0e6'], [l, l]], // feathers
+    }));
+    return { bed: beds, bedFoot: beds };
+  })(),
+  outhouse: [{ sticks: [8, ['#7d654a', '#a68a64'], ['#5f4a35', '#7d654a']], chunks: [4, ['#5f4a35', '#7d654a']], specks: [6, ['#7c8a3a', '#7c8a3a']] }],
+  boulder: [{ chunks: [11, ...STONE], specks: [9, ...STONE] }],
+  stump: [{ sticks: [5, ['#6b4a2e', '#8a6542']], chunks: [3, ['#b98d5c', '#d9b27c']], specks: [6, ['#d9b27c', '#d9b27c']] }],
+  log: [{ sticks: [7, ['#6b4a2e', '#8a6542']], chunks: [3, ['#b98d5c', '#d9b27c']], specks: [6, ['#56704f', '#56704f']] }],
+  mushroom: [{ chunks: [2, ['#3f9aa0', '#7fe0d8']], specks: [6, ['#e8f4e8', '#e8f4e8'], ['#7fe0d8', '#7fe0d8']] }],
+  reeds: [{}], // these two sink
+  lilyPad: [{}],
+  barrel: [{ sticks: [2, ['#7a2620', '#c8463a']], chunks: [5, ['#7a2620', '#c8463a'], ['#3a3038', '#5c5058']], specks: [6, ['#f0b93a', '#f0b93a'], ['#2a2128', '#2a2128']] }],
+  sconce: [{ sticks: [2, ...IRON], specks: [7, ['#ffd76a', '#ffd76a'], ['#fffbe0', '#fffbe0']] }],
   tree: SPECIES.map(({ trunk, leaves: [lit, main, shaded] }) => ({
     sticks: [6, [trunk.main, trunk.light], [trunk.dark, trunk.main]],
     chunks: [5, [main, lit], [shaded, main]],

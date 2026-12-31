@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import { isOutdoors, isWindow, TILE_SIZE, type World } from '../sim/world';
 
-// Light from a lamp indoors. Walls and closed doors stop it, but it gets out through
+// Light from a floor lamp, open fridge or sconce. Walls and closed doors stop it, but it gets out through
 // windows, open doors and holes, and spills across the ground outside.
 
 const LAMP_X = 128; // how far the lamp itself lights, px
@@ -23,8 +23,15 @@ const blocksLight = (world: World, tx: number, ty: number) => world.isSolid(tx, 
 export const isInLampReach = (lamp: { tx: number; ty: number }, tx: number, ty: number) =>
   Math.abs(lamp.tx - tx) * TILE_SIZE <= REACH_X && Math.abs(lamp.ty - ty) * TILE_SIZE <= REACH_Y;
 
+export interface RoomLight {
+  /** How far it lights, relative to a floor lamp. At most 1. */
+  reach: number;
+  /** Whether it's strong enough to spill across the ground outside. */
+  spills: boolean;
+}
+
 /** Draws the light in white, centred on the lamp's tile, making or reusing the texture called `key`. */
-export function paintRoomLight(scene: Phaser.Scene, key: string, world: World, lampX: number, lampY: number): void {
+export function paintRoomLight(scene: Phaser.Scene, key: string, world: World, lampX: number, lampY: number, { reach, spills: canSpill }: RoomLight): void {
   const [width, height] = [REACH_X * 2, REACH_Y * 2];
   const [centreX, centreY] = [(lampX + 0.5) * TILE_SIZE, (lampY + 0.5) * TILE_SIZE];
   const toTile = (px: number) => Math.floor(px / TILE_SIZE);
@@ -55,7 +62,7 @@ export function paintRoomLight(scene: Phaser.Scene, key: string, world: World, l
     return lit;
   };
 
-  const spills = findSpills(world, lampX, lampY, canSeeTile);
+  const spills = canSpill ? findSpills(world, lampX, lampY, canSeeTile) : [];
   /** How brightly light through a window or doorway falls on a point, from 0 to 1. */
   const spillAt = (x: number, y: number): number => {
     let brightest = 0;
@@ -80,7 +87,7 @@ export function paintRoomLight(scene: Phaser.Scene, key: string, world: World, l
       const dy = row + BLOCK / 2 - REACH_Y;
       const [x, y] = [centreX + dx, centreY + dy];
       const isWall = world.isSolid(toTile(x), toTile(y));
-      const distance = Math.hypot(dx / LAMP_X, dy / LAMP_Y);
+      const distance = Math.hypot(dx / LAMP_X, dy / LAMP_Y) / reach;
       let brightness = 0;
       if (distance < 1 && (isWall ? isWallLit(toTile(x), toTile(y)) : canSee(x, y))) brightness = (1 - distance) ** 0.8;
       if (!isWall) brightness = Math.max(brightness, spillAt(x, y));

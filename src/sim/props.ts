@@ -1,7 +1,7 @@
 import type { Layout } from './layout';
 import { randomInt, type Rng } from './rng';
 import type { Point, Rect } from './structures';
-import { Tile, type World } from './world';
+import { isClosedDoor, Tile, type World } from './world';
 
 export type PropKind =
   | 'trashCan'
@@ -13,12 +13,25 @@ export type PropKind =
   | 'table'
   | 'chair'
   | 'floorLamp'
+  | 'wardrobe'
+  | 'fridge'
+  | 'sconce'
+  | 'barrel'
+  | 'bed'
+  | 'bedFoot'
+  | 'outhouse'
+  | 'boulder'
+  | 'stump'
+  | 'log'
+  | 'mushroom'
+  | 'reeds'
+  | 'lilyPad'
   | 'tree'
   | 'deadTree';
 
 export type Facing = 'up' | 'down' | 'left' | 'right';
 
-/** A free-standing object, centred on a floor tile. */
+/** An object centred on a floor tile, or for sconces, hanging on the outside of a wall tile. */
 export interface Prop {
   id: number;
   kind: PropKind;
@@ -26,8 +39,8 @@ export interface Prop {
   ty: number;
   hp: number;
   flickers: boolean; // lamps only
-  on: boolean; // lamps only
-  facing: Facing; // chairs only
+  on: boolean; // whether a lamp is lit, a fridge or outhouse is open, or a barrel is burning
+  facing: Facing; // chairs, and the way out from the wall for sconces
 }
 
 interface PropType {
@@ -49,13 +62,50 @@ export const PROP_TYPES: Record<PropKind, PropType> = {
   table: { hp: 3, halfWidth: 7, halfHeight: 5, solid: true },
   chair: { hp: 2, halfWidth: 5, halfHeight: 4, solid: true },
   floorLamp: { hp: 2, halfWidth: 3, halfHeight: 3, solid: true },
+  wardrobe: { hp: 4, halfWidth: 7, halfHeight: 5, solid: true },
+  fridge: { hp: 6, halfWidth: 6, halfHeight: 5, solid: true },
+  barrel: { hp: 3, halfWidth: 5, halfHeight: 4, solid: true }, // burns once damaged, and explodes when destroyed
+  // Two tiles long. The head is the one that matters: it takes any damage for both, and they break together.
+  bed: { hp: 4, halfWidth: 7, halfHeight: 8, solid: true },
+  bedFoot: { hp: 4, halfWidth: 7, halfHeight: 8, solid: true },
+  outhouse: { hp: 5, halfWidth: 8, halfHeight: 6, solid: true }, // lets out gas when destroyed
+  boulder: { hp: 9, halfWidth: 7, halfHeight: 5, solid: true },
+  stump: { hp: 4, halfWidth: 6, halfHeight: 4, solid: true },
+  log: { hp: 4, halfWidth: 8, halfHeight: 4, solid: true },
+  mushroom: { hp: 1, halfWidth: 5, halfHeight: 4, solid: false },
+  reeds: { hp: 1, halfWidth: 5, halfHeight: 5, solid: false },
+  lilyPad: { hp: 1, halfWidth: 0, halfHeight: 0, solid: false }, // flat, so shots pass over it
+  // Shots only hit it by hitting the wall it's on: see Simulation.bulletHitsTile().
+  sconce: { hp: 1, halfWidth: 3, halfHeight: 3, solid: false },
   // Only the trunk
   tree: { hp: 6, halfWidth: 4, halfHeight: 3, solid: true },
   deadTree: { hp: 4, halfWidth: 4, halfHeight: 3, solid: true },
 };
 
 /** Whether this is something that can be switched on and off. */
-export const isLamp = (kind: PropKind) => kind === 'lamp' || kind === 'floorLamp';
+export const isLamp = (kind: PropKind) => kind === 'lamp' || kind === 'floorLamp' || kind === 'sconce';
+
+export function facingStep(facing: Facing): { dx: number; dy: number } {
+  if (facing === 'left' || facing === 'right') return { dx: facing === 'left' ? -1 : 1, dy: 0 };
+  return { dx: 0, dy: facing === 'up' ? -1 : 1 };
+}
+
+/** The open tile that a prop belongs to: its own, or for a sconce, the one outside its wall. */
+export function groundTile({ kind, tx, ty, facing }: Prop): Point {
+  if (kind !== 'sconce') return { tx, ty };
+  const { dx, dy } = facingStep(facing);
+  return { tx: tx + dx, ty: ty + dy };
+}
+
+/** Whether the interact key changes this prop's `on`. */
+export const isSwitchable = (kind: PropKind) => isLamp(kind) || kind === 'fridge' || kind === 'outhouse';
+
+/** Whether these are off, closed or unlit to begin with. */
+export const startsOff = (kind: PropKind) => kind === 'fridge' || kind === 'outhouse' || kind === 'barrel';
+
+const FURNITURE: readonly PropKind[] = ['table', 'chair', 'floorLamp', 'wardrobe', 'fridge', 'bed', 'bedFoot'];
+/** Whether this belongs inside houses. */
+export const isFurniture = (kind: PropKind) => FURNITURE.includes(kind);
 
 const LAMP_SPACING = 6; // tiles
 const FLICKER_EVERY = 3; // one lamp in this many flickers
@@ -64,7 +114,8 @@ const FLICKER_EVERY = 3; // one lamp in this many flickers
 const HOUSE_LAMP_CHANCE = 0.85;
 const HOUSE_CAN_CHANCE = 0.45;
 const SECOND_CAN_CHANCE = 0.25; // given a first
-const HOUSE_CRATES = [0, 3] as const;
+const HOUSE_CRATES_CHANCE = 0.35;
+const HOUSE_CRATES = [1, 2] as const; // given any
 
 const LAMP_CAN_CHANCE = 0.2; // beside any lamp
 
@@ -133,7 +184,7 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
       scatter('lamp', 1, cornerOf);
     }
     if (rng() < HOUSE_CAN_CHANCE) scatter('trashCan', rng() < SECOND_CAN_CHANCE ? 2 : 1, alongside(house));
-    scatter('crate', randomInt(rng, ...HOUSE_CRATES), alongside(house));
+    if (rng() < HOUSE_CRATES_CHANCE) scatter('crate', randomInt(rng, ...HOUSE_CRATES), alongside(house));
   }
 
   for (const { x, y, width, height } of layout.lakes) {
@@ -154,7 +205,7 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
 }
 
 export function isBesideDoor(world: World, tx: number, ty: number): boolean {
-  return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => world.get(tx + dx, ty + dy) === Tile.Door);
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => isClosedDoor(world.get(tx + dx, ty + dy)));
 }
 
 /**

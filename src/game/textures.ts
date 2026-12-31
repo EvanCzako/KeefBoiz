@@ -59,7 +59,7 @@ export const RIPPLE_FRAMES = RIPPLE_ART.length;
 
 export const playerSheet = (look: number) => `player-${look % PLAYER_LOOKS.length}`;
 
-/** `lean` is -1, 0 or 1. Only trees and bushes have these. */
+/** `lean` is -1, 0 or 1. Only trees, bushes and reeds have these. */
 export const swayTexture = (key: string, lean: number) => (lean === 0 ? key : `${key}~${lean}`);
 
 export const debrisKey = (source: Tile | PropKind) => `debris-${source}`;
@@ -74,7 +74,7 @@ export function createTextures(scene: Phaser.Scene): void {
 
   // Plants blowing a little to either side
   for (const { key, width, height } of [...PROP_ART, ...TREE_ART]) {
-    if (!/^(tree|bush)-/.test(key)) continue;
+    if (!/^(tree|bush|reeds)-/.test(key)) continue;
     const upright = scene.textures.get(key).getSourceImage() as HTMLCanvasElement;
     for (const lean of [-1, 1]) {
       draw(scene, swayTexture(key, lean), width, height, (ctx) => {
@@ -98,7 +98,8 @@ export function createTextures(scene: Phaser.Scene): void {
       ctx.fillStyle = color;
       ctx.fillRect(0, 0, 2, 2);
     });
-  for (const tile of WALL_TILES) drawDebris(tile, PALETTE[tile].light);
+  // Doors come in several colours, so theirs is white, to be tinted.
+  for (const tile of WALL_TILES) drawDebris(tile, tile in PALETTE ? PALETTE[tile as keyof typeof PALETTE].light : '#ffffff');
   for (const kind of PROP_KINDS) drawDebris(kind, PROP_DEBRIS_COLORS[kind]);
 
   const drawSheet = (key: string, paint: (ctx: CanvasRenderingContext2D) => void) =>
@@ -111,6 +112,8 @@ export function createTextures(scene: Phaser.Scene): void {
       drawPixels(ctx, { l: '#a9dcea', b: '#6fb3cc', d: '#1a415d' }, rows),
     ),
   );
+
+  draw(scene, 'snore', 5, 5, (ctx) => drawPixels(ctx, { w: '#dfe8ff' }, ['wwwww', '...w.', '..w..', '.w...', 'wwwww']));
 
   // The "E" key, shown by things in reach that it works on.
   draw(scene, 'prompt', 9, 10, (ctx) => {

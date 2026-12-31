@@ -1,5 +1,5 @@
 import { createRng, type Rng } from '../sim/rng';
-import { isOutdoors, isWindow, MAX_HP, Tile, TILE_SIZE, type World } from '../sim/world';
+import { isClosedDoor, isOpenDoor, isOutdoors, isWindow, MAX_HP, Tile, TILE_SIZE, type World } from '../sim/world';
 
 // Placeholder tile art, drawn in code. Everything here is cosmetic: which look
 // a tile gets depends only on its position and the map seed, never on game state
@@ -25,6 +25,7 @@ export const WALL_TILES = [
   Tile.Door,
   Tile.WoodWall,
   Tile.WoodWindow,
+  Tile.InnerDoor,
 ] as const;
 type WallTile = (typeof WALL_TILES)[number];
 
@@ -36,19 +37,89 @@ interface Colors {
   faceDark: string;
 }
 
-export const PALETTE: Record<WallTile, Colors> = {
+type DoorTile = typeof Tile.Door | typeof Tile.InnerDoor;
+type PlainTile = Exclude<WallTile, DoorTile>;
+
+export const PALETTE: Record<PlainTile, Colors> = {
   [Tile.Dirt]: { top: '#8a5a3c', light: '#b07c52', dark: '#6f4731', face: '#573627', faceDark: '#43291f' },
   [Tile.Stone]: { top: '#73788c', light: '#a2a8bd', dark: '#5b5f74', face: '#454859', faceDark: '#343645' },
   [Tile.Bedrock]: { top: '#4d3f78', light: '#7664ae', dark: '#3b2f5e', face: '#2c2347', faceDark: '#201935' },
   [Tile.Brick]: { top: '#a3483f', light: '#c96e5f', dark: '#7d332f', face: '#6b2a2a', faceDark: '#521f22' },
   [Tile.Window]: { top: '#a3483f', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
-  [Tile.Door]: { top: '#c98d3f', light: '#e6b05c', dark: '#8a5a24', face: '#a06c2c', faceDark: '#7a501f' },
   [Tile.WoodWall]: { top: '#a68a64', light: '#cfb58c', dark: '#7a6246', face: '#6e5840', faceDark: '#524130' },
   [Tile.WoodWindow]: { top: '#a68a64', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
 };
 
+interface DoorDesign {
+  colors: Colors;
+  frame: string;
+  knob: string;
+  front: 'planks' | 'banded' | 'glazed' | 'panels' | 'slats' | 'inset';
+}
+
+/**
+ * Each building has one design of front door, and one for all its inner doors. Front
+ * doors are sturdy, in strong colours. Inner doors are slimmer, in pale paint.
+ */
+const DOORS: Record<DoorTile, readonly DoorDesign[]> = {
+  [Tile.Door]: [
+    {
+      colors: { top: '#c98d3f', light: '#e6b05c', dark: '#8a5a24', face: '#a06c2c', faceDark: '#7a501f' },
+      frame: '#5c3a1c',
+      knob: '#fff0a8',
+      front: 'planks',
+    },
+    {
+      colors: { top: '#6a4632', light: '#94664a', dark: '#442b1e', face: '#573828', faceDark: '#38231a' },
+      frame: '#2c1d17',
+      knob: '#c3cad6',
+      front: 'banded',
+    },
+    {
+      colors: { top: '#3d7d5a', light: '#66a981', dark: '#285439', face: '#32694b', faceDark: '#214a34' },
+      frame: '#d9ceb0',
+      knob: '#ffd76a',
+      front: 'glazed',
+    },
+  ],
+  [Tile.InnerDoor]: [
+    {
+      colors: { top: '#d3cbb8', light: '#efe9da', dark: '#a39b88', face: '#bdb49f', faceDark: '#8f8673' }, // cream
+      frame: '#77705f',
+      knob: '#4a3c34',
+      front: 'panels',
+    },
+    {
+      colors: { top: '#a7b9a3', light: '#cddbc7', dark: '#7c8f79', face: '#93a68f', faceDark: '#697b67' }, // sage
+      frame: '#566554',
+      knob: '#33382f',
+      front: 'slats',
+    },
+    {
+      colors: { top: '#d0aca4', light: '#efd3cb', dark: '#9d7a74', face: '#ba938b', faceDark: '#8a6862' }, // dusty pink
+      frame: '#6b4c48',
+      knob: '#f6e6b4',
+      front: 'inset',
+    },
+  ],
+};
+const DOOR_DESIGNS = 3; // of each kind
+
+const isDoorTile = (tile: WallTile): tile is DoorTile => isClosedDoor(tile);
+
+/** Which design the doors of one kind have in the building here. */
+function doorDesign(world: World, tx: number, ty: number, seed: number, inner: boolean): number {
+  const building = world.buildingAt(tx, ty);
+  return building ? hash(building.x, building.y, seed + (inner ? 3 : 2)) % DOOR_DESIGNS : 0;
+}
+
+/** The main colour of a kind of door at a position, for bits that fly off it. */
+export function doorColor(world: World, tx: number, ty: number, seed: number, tile: DoorTile): string {
+  return DOORS[tile][doorDesign(world, tx, ty, seed, tile === Tile.InnerDoor)].colors.light;
+}
+
 /** The colors of the wall that a tile is part of. For windows, that's the wall around the glass. */
-function wallColors(tile: WallTile): Colors {
+function wallColors(tile: PlainTile): Colors {
   if (tile === Tile.Window) return PALETTE[Tile.Brick];
   if (tile === Tile.WoodWindow) return PALETTE[Tile.WoodWall];
   return PALETTE[tile];
@@ -64,7 +135,9 @@ const STYLES = {
   // Picked by which way the wall runs, not at random: see runsNorthSouth().
   [Tile.Window]: ['window', 'sideWindow'],
   [Tile.WoodWindow]: ['window', 'sideWindow'],
-  [Tile.Door]: ['door', 'sideDoor'],
+  // The same two for each of DOORS in turn
+  [Tile.Door]: ['door', 'sideDoor', 'door', 'sideDoor', 'door', 'sideDoor'],
+  [Tile.InnerDoor]: ['innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor'],
 } as const satisfies Record<WallTile, readonly string[]>;
 type Style = (typeof STYLES)[WallTile][number];
 
@@ -75,7 +148,7 @@ const SOUTH = 4;
 const W = 8;
 const SIDES = 16;
 
-/** Floors inside buildings. Each building has one throughout, wherever `Tile.WoodFloor` is. */
+/** Floors inside buildings, wherever `Tile.WoodFloor` is. Each building has one throughout, apart from its side rooms. */
 const INDOOR_FLOORS = [
   drawWoodFloor,
   drawFlagstones,
@@ -93,7 +166,8 @@ const FLOOR_VARIANTS = 8;
 const INDOOR_VARIANTS = 4;
 const FIRST_INDOOR = FLOOR_VARIANTS * 2; // x2: with and without a wall's shadow
 const FIRST_OPEN_DOOR = FIRST_INDOOR + INDOOR_FLOORS.length * INDOOR_VARIANTS * 2;
-const FIRST_PIER = FIRST_OPEN_DOOR + INDOOR_FLOORS.length * 4; // two directions, with and without shadow
+const OPEN_DOORS = DOOR_DESIGNS * 8; // front or inner door, two directions, with and without shadow
+const FIRST_PIER = FIRST_OPEN_DOOR + INDOOR_FLOORS.length * OPEN_DOORS;
 const FIRST_WATER = FIRST_PIER + SIDES; // which sides have water beside them
 const WATER_VARIANTS = 4;
 export const WATER_PHASES = 4; // steps in the ripple animation
@@ -152,11 +226,16 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
     return FIRST_WATER + ((random % WATER_VARIANTS) * WATER_PHASES + phase) * SIDES + shore;
   }
 
-  const side = runsNorthSouth(world, tx, ty) ? 1 : 0;
-  if (tile === Tile.DoorOpen) return FIRST_OPEN_DOOR + indoorFloor(world, tx, ty, seed) * 4 + side * 2 + shadow;
+  const isInner = tile === Tile.InnerDoor || tile === Tile.InnerDoorOpen;
+  const side = (isInner ? leadsSideways(world, tx, ty) : runsNorthSouth(world, tx, ty)) ? 1 : 0;
+  const design = isOpenDoor(tile) || isClosedDoor(tile) ? doorDesign(world, tx, ty, seed, isInner) : 0;
+  if (isOpenDoor(tile)) {
+    const door = design * 8 + (isInner ? 4 : 0) + side * 2 + shadow;
+    return FIRST_OPEN_DOOR + indoorFloor(world, tx, ty, seed) * OPEN_DOORS + door;
+  }
 
-  const directional = isWindow(tile) || tile === Tile.Door;
-  const style = directional ? side : patch(tx, ty, seed + tile) % STYLES[tile].length;
+  const directional = isWindow(tile) || isClosedDoor(tile);
+  const style = directional ? design * 2 + side : patch(tx, ty, seed + tile) % STYLES[tile].length;
   const look = style * DETAILS + (random % DETAILS);
   const health = MAX_HP[tile] === 0 ? 1 : world.getHp(tx, ty) / MAX_HP[tile];
   const stage = health === 1 ? 0 : health > 0.5 ? 1 : 2;
@@ -164,10 +243,15 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
   return firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
 }
 
-/** Which of INDOOR_FLOORS the building here has. */
+/** Which of INDOOR_FLOORS is here. Side rooms never have the same as the rest of their building. */
 function indoorFloor(world: World, tx: number, ty: number, seed: number): number {
   const building = world.buildingAt(tx, ty);
-  return building ? hash(building.x, building.y, seed) % INDOOR_FLOORS.length : 0;
+  if (!building) return 0;
+  const main = hash(building.x, building.y, seed) % INDOOR_FLOORS.length;
+  const room = world.roomAt(tx, ty);
+  if (!room) return main;
+  const others = INDOOR_FLOORS.length - 1;
+  return (main + 1 + (hash(room.x, room.y, seed + 1) % others)) % INDOOR_FLOORS.length;
 }
 
 /** The overlay for `rock` reaching into this tile from its neighbours, or -1 for none. */
@@ -203,6 +287,11 @@ function sidesWhere(tx: number, ty: number, test: (tx: number, ty: number) => bo
  */
 function runsNorthSouth(world: World, tx: number, ty: number): boolean {
   return isOutdoors(world.get(tx - 1, ty)) || isOutdoors(world.get(tx + 1, ty));
+}
+
+/** Whether an inner door has its room to the left or right, rather than above or below. */
+function leadsSideways(world: World, tx: number, ty: number): boolean {
+  return world.roomAt(tx - 1, ty) !== undefined || world.roomAt(tx + 1, ty) !== undefined;
 }
 
 /** Scrambles a position into an unsigned 32-bit number. */
@@ -261,11 +350,15 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
       for (let i = 0; i < INDOOR_VARIANTS; i++) {
         drawIndoors(at(FIRST_INDOOR + (style * INDOOR_VARIANTS + i) * 2 + shadow), i, shadow === 1);
       }
-      const door = FIRST_OPEN_DOOR + style * 4 + shadow;
-      drawIndoors(at(door), 0, shadow === 1);
-      drawOpenDoor(at(door));
-      drawIndoors(at(door + 2), 0, shadow === 1);
-      drawOpenSideDoor(at(door + 2));
+      [DOORS[Tile.Door], DOORS[Tile.InnerDoor]].forEach((designs, inner) =>
+        designs.forEach((design, d) => {
+          const door = FIRST_OPEN_DOOR + style * OPEN_DOORS + d * 8 + inner * 4 + shadow;
+          drawIndoors(at(door), 0, shadow === 1);
+          drawOpenDoor(at(door), design);
+          drawIndoors(at(door + 2), 0, shadow === 1);
+          drawOpenSideDoor(at(door + 2), design);
+        }),
+      );
     });
   }
 
@@ -296,13 +389,13 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
   });
 
   for (const tile of WALL_TILES) {
-    STYLES[tile].forEach((style, styleIndex) => {
+    STYLES[tile].forEach((_, styleIndex) => {
       for (let detail = 0; detail < DETAILS; detail++) {
         const look = styleIndex * DETAILS + detail;
         for (let stage = 0; stage < DAMAGE_STAGES; stage++) {
           for (let open = 0; open < SIDES; open++) {
             const frame = firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
-            drawWall(at(frame), tile, style, tile * 1000 + look, stage, open);
+            drawWall(at(frame), tile, styleIndex, tile * 1000 + look, stage, open);
           }
         }
       }
@@ -635,47 +728,133 @@ function drawPier(fill: Fill, water: number): void {
   }
 }
 
-const DOOR = PALETTE[Tile.Door];
-const DOOR_FRAME = '#5c3a1c';
-const DOOR_KNOB = '#fff0a8';
-
 // Open doors are drawn over an indoor floor, and are outlined and lit like walls. The walls either side of the
 // doorway draw their own edges, so the doorway itself needs none.
 
 /** Swung back against the left of the doorway, so seen edge-on. */
-function drawOpenDoor(fill: Fill): void {
+function drawOpenDoor(fill: Fill, { colors }: DoorDesign): void {
   const topHeight = S - FACE_HEIGHT;
   fill(OUTLINE, 0, 0, 5, S);
-  fill(DOOR.top, 0, 1, 4, topHeight - 1);
-  fill(DOOR.light, 0, 1, 4, 1);
-  fill(DOOR.light, 0, 1, 1, topHeight - 1);
-  fill(DOOR.light, 0, topHeight - 1, 4, 1);
-  fill(DOOR.face, 0, topHeight, 4, FACE_HEIGHT - 1);
+  fill(colors.top, 0, 1, 4, topHeight - 1);
+  fill(colors.light, 0, 1, 4, 1);
+  fill(colors.light, 0, 1, 1, topHeight - 1);
+  fill(colors.light, 0, topHeight - 1, 4, 1);
+  fill(colors.face, 0, topHeight, 4, FACE_HEIGHT - 1);
 }
 
 /** Swung back against the top of the doorway, so its front is visible. */
-function drawOpenSideDoor(fill: Fill): void {
+function drawOpenSideDoor(fill: Fill, design: DoorDesign): void {
+  const { colors } = design;
   fill(OUTLINE, 0, 0, S, 9);
-  fill(DOOR.top, 1, 0, S - 2, 2);
-  fill(DOOR.light, 1, 2, S - 2, 1);
-  fill(DOOR.face, 1, 3, S - 2, FACE_HEIGHT - 1);
-  for (const x of [5, 10]) fill(DOOR.faceDark, x, 3, 1, FACE_HEIGHT - 1);
-  fill(DOOR_KNOB, 12, 5, 2, 2);
+  fill(colors.top, 1, 0, S - 2, 2);
+  fill(colors.light, 1, 2, S - 2, 1);
+  fill(colors.face, 1, 3, S - 2, FACE_HEIGHT - 1);
+  drawDoorFront(fill, design, 3, FACE_HEIGHT - 1);
   fill('rgba(0, 0, 0, 0.4)', 0, 9, S, 3); // its shadow on the floor
 }
 
-function drawWall(fill: Fill, tile: WallTile, style: Style, seed: number, stage: number, open: number): void {
-  const colors = PALETTE[tile];
-  const topHeight = open & SOUTH ? S - FACE_HEIGHT : S;
+/** The pattern and knob on the front of a door, between the frame at either end. */
+function drawDoorFront(fill: Fill, { colors, knob, front }: DoorDesign, y: number, height: number): void {
+  const panel = (x: number, width: number) => {
+    fill(colors.faceDark, x, y + 1, width, height - 2);
+    fill(colors.top, x + 1, y + 2, width - 1, height - 3);
+  };
+  switch (front) {
+    case 'planks':
+      for (const x of [5, 10]) fill(colors.faceDark, x, y, 1, height);
+      break;
+    case 'banded': // planks held together with iron
+      for (const x of [5, 8]) fill(colors.faceDark, x, y, 1, height);
+      fill('#7d8696', 2, y + 1, 9, 1);
+      fill('#5a6270', 2, y + height - 2, 9, 1);
+      break;
+    case 'glazed': // with a little window
+      fill(colors.faceDark, 4, y, 6, height - 1);
+      fill('#8fd0ea', 5, y, 4, height - 2);
+      fill('#dff6ff', 5, y, 2, 1);
+      break;
+    case 'panels':
+      panel(3, 3);
+      panel(7, 3);
+      break;
+    case 'slats':
+      for (let slat = y + 1; slat < y + height - 1; slat += 2) fill(colors.faceDark, 3, slat, 7, 1);
+      break;
+    case 'inset': // one wide panel
+      panel(3, 7);
+      break;
+  }
+  fill(knob, 12, y + 2, 2, 2);
+}
 
-  fill(colors.top, 0, 0, S, S);
-  drawStyle(fill, style, colors, wallColors(tile), createRng(seed), topHeight);
-  if (open & SOUTH) drawFace(fill, tile, style, colors, createRng(seed + 1), topHeight);
+function drawWall(
+  fill: Fill,
+  tile: WallTile,
+  styleIndex: number,
+  seed: number,
+  stage: number,
+  open: number,
+): void {
+  const style: Style = STYLES[tile][styleIndex];
+  const topHeight = open & SOUTH ? S - FACE_HEIGHT : S;
+  let edges: Colors;
+  if (isDoorTile(tile)) {
+    const design = DOORS[tile][styleIndex >> 1];
+    edges = design.colors;
+    fill(edges.top, 0, 0, S, S);
+    drawDoor(fill, style, design, topHeight, (open & SOUTH) !== 0);
+  } else {
+    const colors = PALETTE[tile];
+    edges = wallColors(tile);
+    fill(colors.top, 0, 0, S, S);
+    drawStyle(fill, style, colors, edges, createRng(seed), topHeight);
+    if (open & SOUTH) drawFace(fill, tile, style, colors, createRng(seed + 1), topHeight);
+  }
 
   const crackRng = createRng(seed + 2);
   for (let i = 0; i < stage * 3; i++) drawCrack(fill, crackRng, '#17121c', 7);
 
-  drawEdges(fill, tile, createRng(seed + 3), open, topHeight);
+  drawEdges(fill, tile, edges, createRng(seed + 3), open, topHeight);
+}
+
+/** A closed door from above, and its front if `showFront`. */
+function drawDoor(fill: Fill, style: Style, design: DoorDesign, height: number, showFront: boolean): void {
+  const { colors, frame, knob, front } = design;
+  const isSide = style === 'sideDoor' || style === 'sideInnerDoor';
+  switch (style) {
+    case 'door': // grain running along the wall
+      fill(colors.dark, 0, 4, S, 1);
+      fill(colors.dark, 0, 7, S, 1);
+      if (front === 'banded') for (const x of [4, 10]) fill('#7d8696', x, 0, 2, height);
+      break;
+    case 'sideDoor':
+      fill(colors.dark, 5, 0, 1, height);
+      fill(colors.dark, 10, 0, 1, height);
+      if (front === 'banded') for (const y of [4, height - 5]) fill('#7d8696', 0, y, S, 1);
+      fill(knob, 3, height - 6, 1, 2); // a handle on each side
+      fill(knob, 12, height - 6, 1, 2);
+      break;
+    case 'innerDoor': // slimmer than a front door, with a sill beside it
+      fill(colors.dark, 0, 0, S, 3);
+      fill(colors.light, 2, 3, S - 4, 1);
+      break;
+    case 'sideInnerDoor': // and here on both sides
+      fill(colors.dark, 0, 0, 4, height);
+      fill(colors.dark, S - 4, 0, 4, height);
+      fill(colors.light, 4, 2, 1, height - 4);
+      fill(knob, 3, height - 6, 1, 2);
+      fill(knob, S - 4, height - 6, 1, 2);
+      break;
+  }
+  if (showFront) {
+    fill(colors.face, 0, height, S, FACE_HEIGHT);
+    if (!isSide) drawDoorFront(fill, design, height, FACE_HEIGHT);
+    fill(frame, 0, height, 2, FACE_HEIGHT);
+    fill(frame, S - 2, height, 2, FACE_HEIGHT);
+  }
+  // Where it meets the wall at either end
+  if (isSide) for (const y of [0, height - 2]) fill(frame, 0, y, S, 2);
+  else for (const x of [0, S - 2]) fill(frame, x, 0, 2, height);
 }
 
 /**
@@ -807,51 +986,61 @@ function drawStyle(fill: Fill, style: Style, colors: Colors, wall: Colors, rng: 
       }
       break;
     case 'window': // a thin frame where the glass meets the wall at either end
-      drawGlass(fill, colors, 1, 0, S - 2, height);
+      drawGlass(fill, rng, 1, 0, S - 2, height);
       fill(wall.dark, 0, 0, 1, height);
       fill(wall.dark, S - 1, 0, 1, height);
       break;
     case 'sideWindow':
-      drawGlass(fill, colors, 0, 1, S, height - 2);
+      drawGlass(fill, rng, 0, 1, S, height - 2);
       fill(wall.dark, 0, 0, S, 1);
       fill(wall.dark, 0, height - 1, S, 1);
       break;
-    case 'door': // from above: a frame at either end, and grain running along the wall
-      fill(colors.dark, 0, 4, S, 1);
-      fill(colors.dark, 0, 7, S, 1);
-      fill(DOOR_FRAME, 0, 0, 2, height);
-      fill(DOOR_FRAME, S - 2, 0, 2, height);
-      break;
-    case 'sideDoor':
-      fill(colors.dark, 5, 0, 1, height);
-      fill(colors.dark, 10, 0, 1, height);
-      fill(DOOR_KNOB, 3, 10, 1, 2); // a handle on each side
-      fill(DOOR_KNOB, 12, 10, 1, 2);
-      fill(DOOR_FRAME, 0, 0, S, 2);
-      fill(DOOR_FRAME, 0, height - 2, S, 2);
-      break;
   }
 }
 
-function drawGlass(fill: Fill, colors: Colors, x: number, y: number, width: number, height: number): void {
-  fill(colors.dark, x, y, width, height);
-  // Two diagonal glints, one thick and one thin.
-  for (let i = 0; i < height; i++) {
-    for (const [offset, thickness] of [[9, 2], [13, 1]]) {
-      const left = offset - i;
-      if (left >= x && left + thickness <= x + width) fill(colors.light, left, y + i, thickness);
+/** Glass from deep to pale. It's palest towards the light, at the top left. */
+const GLASS = ['#2c6288', '#3a7ba3', '#4d97bd', '#69b2d2', '#8accdf'];
+const GLASS_EDGE = '#1d4463'; // where the frame shades it
+const GLASS_RIM = '#b9e8f2'; // the lit edge opposite
+const GLASS_GLINT = '#f4feff';
+
+/** A recessed pane that fades from pale to deep, with a soft band of reflected sky across it. */
+function drawGlass(fill: Fill, rng: Rng, x: number, y: number, width: number, height: number): void {
+  const sheen = 7 + int(rng, 5); // where the reflection crosses the top
+  for (let py = 0; py < height; py++) {
+    for (let px = 0; px < width; px++) {
+      const across = (px + py) / (width + height - 2);
+      const dither = (px + py) % 2 === 0 ? 0.2 : -0.2;
+      let shade = Math.round((1 - across) * 3 + dither);
+      const offset = px + py - sheen;
+      if (offset >= 0 && offset < 5) shade++; // the broad band
+      if (offset === 7) shade++; // and a fine one beside it
+      fill(GLASS[Math.max(0, Math.min(GLASS.length - 1, shade))], x + px, y + py);
     }
   }
+  fill(GLASS_EDGE, x, y, width, 1);
+  fill(GLASS_EDGE, x, y, 1, height);
+  fill(GLASS_RIM, x + 2, y + height - 1, width - 2, 1);
+  fill(GLASS_RIM, x + width - 1, y + 2, 1, height - 2);
+  // A sparkle where the band is brightest
+  fill(GLASS_GLINT, x + 3, y + 2, 2, 1);
+  fill(GLASS_GLINT, x + 2, y + 3, 1, 2);
 }
 
-function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng: Rng, y: number): void {
+function drawFace(fill: Fill, tile: PlainTile, style: Style, colors: Colors, rng: Rng, y: number): void {
   if (isWindow(tile)) {
     fill(wallColors(tile).face, 0, y, S, FACE_HEIGHT);
     if (style === 'sideWindow') return; // the glass faces sideways
-    fill(colors.face, 1, y, S - 2, FACE_HEIGHT);
-    fill(colors.light, 4, y + 1, 1, 2);
-    fill(colors.light, 5, y, 1, 2);
-    fill(colors.faceDark, 8, y, 1, FACE_HEIGHT);
+    // Two panes over a slim sill
+    fill(GLASS_EDGE, 1, y, S - 2, FACE_HEIGHT);
+    for (const x of [1, 8]) {
+      fill(GLASS[2], x, y, x === 1 ? 6 : 7, 4);
+      fill(GLASS[1], x + 3, y + 2, x === 1 ? 3 : 4, 2);
+      fill(GLASS[4], x, y, 3, 1);
+      fill(GLASS[4], x, y + 1, 2, 1);
+      fill(GLASS_GLINT, x + 1, y);
+    }
+    fill(wallColors(tile).light, 1, y + 4, S - 2, 1);
     return;
   }
   fill(colors.face, 0, y, S, FACE_HEIGHT);
@@ -863,13 +1052,6 @@ function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng:
     fill(colors.faceDark, 0, y + 2, S, 1);
     fill(colors.faceDark, 0, y + 5, S, 1);
     fill(colors.faceDark, 2 + int(rng, 12), y + 3, 1, 2);
-  } else if (tile === Tile.Door) {
-    if (style === 'door') {
-      for (const x of [5, 10]) fill(colors.faceDark, x, y, 1, FACE_HEIGHT);
-      fill(DOOR_KNOB, 12, y + 2, 2, 2);
-    }
-    fill(DOOR_FRAME, 0, y, 2, FACE_HEIGHT);
-    fill(DOOR_FRAME, S - 2, y, 2, FACE_HEIGHT);
   } else {
     fill(colors.faceDark, 0, S - 2, S, 2);
     for (let i = 0; i < 4; i++) fill(colors.faceDark, int(rng, S), y + 1, 1 + int(rng, 2), 2 + int(rng, 3));
@@ -877,9 +1059,8 @@ function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng:
 }
 
 /** Outlines open sides, lit from the top left. Natural walls get a ragged silhouette. */
-function drawEdges(fill: Fill, tile: WallTile, rng: Rng, open: number, topHeight: number): void {
+function drawEdges(fill: Fill, tile: WallTile, { light: lit, dark: unlit }: Colors, rng: Rng, open: number, topHeight: number): void {
   const natural = tile === Tile.Dirt || tile === Tile.Stone || tile === Tile.Bedrock;
-  const { light: lit, dark: unlit } = wallColors(tile);
 
   /** How far the edge is worn back at each pixel along it: 0 or 1, in short runs. */
   const wear = (): number[] => {

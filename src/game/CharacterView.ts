@@ -41,6 +41,7 @@ interface Motion {
   sickness: Sickness;
   /** Which way their chair faces, if they're sitting. They face the same way, wherever they aim. */
   seatFacing?: Facing;
+  lying?: boolean; // in bed
   walkFrameMs: number;
   deltaMs: number;
   depthAt: (feetY: number) => number;
@@ -81,7 +82,7 @@ export class CharacterView {
     else if (this.body.isCropped) this.body.setCrop();
   }
 
-  protected animate({ x, y, facing, velocity, sickness, seatFacing, walkFrameMs, deltaMs, depthAt }: Motion): void {
+  protected animate({ x, y, facing, velocity, sickness, seatFacing, lying, walkFrameMs, deltaMs, depthAt }: Motion): void {
     if (seatFacing) {
       this.facing = seatFacing;
     } else if (angleBetween(facing, FACINGS[this.facing].angle) > TURN_THRESHOLD) {
@@ -97,7 +98,7 @@ export class CharacterView {
     if (moving !== this.wasMoving) this.animationTime = 0;
     this.wasMoving = moving;
     this.animationTime += deltaMs;
-    const poses = seatFacing ? SIT_POSES : moving ? WALK_POSES : IDLE_POSES;
+    const poses = lying ? IDLE_POSES : seatFacing ? SIT_POSES : moving ? WALK_POSES : IDLE_POSES;
     let step = Math.floor(this.animationTime / (moving ? walkFrameMs : IDLE_FRAME_MS)) % poses.length;
     // Play the walk in reverse when backing away from the direction faced.
     const forward = velocity.x * Math.cos(angle) + velocity.y * Math.sin(angle);

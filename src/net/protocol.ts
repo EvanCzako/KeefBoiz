@@ -1,6 +1,6 @@
 import { generateMap } from '../sim/generate';
 import type { Npc } from '../sim/npcs';
-import type { Bullet, GasCloud, Grenade, Player, PlayerInput, SimEvent, Simulation } from '../sim/simulation';
+import type { Bullet, GasCloud, Grenade, LooseBarrel, Player, PlayerInput, SimEvent, Simulation } from '../sim/simulation';
 import type { Tile, World } from '../sim/world';
 
 // What the host and guest say to each other. The host runs the only real
@@ -32,6 +32,7 @@ export interface Snapshot {
   npcs: NpcState[]; // packed, since there are a lot of them
   bullets: Bullet[];
   grenades: Grenade[];
+  looseBarrels: LooseBarrel[];
   gasClouds: GasCloud[];
 }
 
@@ -44,13 +45,13 @@ export interface WorldChanges {
 const round = (value: number) => Math.round(value * 100) / 100;
 
 export function takeSnapshot(sim: Simulation): Snapshot {
-  const { tick, players, bullets, grenades, gasClouds } = sim;
+  const { tick, players, bullets, grenades, looseBarrels, gasClouds } = sim;
   const npcs = sim.npcs.map(
     ({ id, x, y, facing, hp, panicTicks, sickness }): NpcState =>
       [id, round(x), round(y), round(facing), hp, panicTicks, sickness.nauseaTicks, sickness.retchTicks],
   );
   // Copied, so that a message still waiting to be read doesn't change.
-  return structuredClone({ tick, players, npcs, bullets, grenades, gasClouds });
+  return structuredClone({ tick, players, npcs, bullets, grenades, looseBarrels, gasClouds });
 }
 
 /** Updates existing objects rather than replacing them, since views hold on to them. */
@@ -59,6 +60,7 @@ export function applySnapshot(sim: Simulation, snapshot: Snapshot): void {
   sim.players.splice(0, Infinity, ...merge(sim.players, snapshot.players));
   sim.bullets = merge(sim.bullets, snapshot.bullets);
   sim.grenades = merge(sim.grenades, snapshot.grenades);
+  sim.looseBarrels = merge(sim.looseBarrels, snapshot.looseBarrels);
   sim.gasClouds = merge(sim.gasClouds, snapshot.gasClouds);
 
   const npcs = new Map(sim.npcs.map((npc) => [npc.id, npc]));
@@ -87,7 +89,8 @@ export function changesFrom(world: World, events: SimEvent[]): WorldChanges {
         break;
       case 'propDamaged':
       case 'propDestroyed':
-      case 'lampToggled': {
+      case 'barrelPierced':
+      case 'propToggled': {
         const prop = world.propById(event.id);
         changes.props.push([event.id, prop?.hp ?? 0, prop?.on ?? false]);
         break;

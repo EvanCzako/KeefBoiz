@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { PROP_TYPES, type Facing } from '../sim/props';
+import { PROP_TYPES, type Facing, type Prop } from '../sim/props';
 import type { Player } from '../sim/simulation';
 import { CharacterView, FEET_OFFSET } from './CharacterView';
 import { playerSheet, RIPPLE_FRAMES } from './textures';
@@ -12,6 +12,8 @@ const WATER_DEPTH = 3; // px of leg under water
 const JUMP_IN_MS = 280;
 const JUMP_OUT_MS = 220; // quicker, since they're back to full speed
 const JUMP_HEIGHT = 6;
+const BED_DROP = 9; // how far down the bed they lie, which puts their head on the pillow, px
+const SNORE_MS = 1700; // for each Z to float up
 const SEAT_RAISE = 3; // how far sitting lifts their feet off the ground, px
 const SIT_MS = 160; // to get into or out of a chair
 const SIT_HOP = 4;
@@ -56,6 +58,7 @@ export class PlayerView extends CharacterView {
   private readonly flash: Phaser.GameObjects.Image;
   private flashKind: keyof typeof FLASHES = 'gun';
   private flashAgeMs = Infinity;
+  private readonly snore: Phaser.GameObjects.Image;
   private wasSeated = false;
   /** Where they were drawn when they last sat down or got up, and how long ago that was. */
   private hop = { x: 0, y: 0, ms: SIT_MS };
@@ -73,6 +76,7 @@ export class PlayerView extends CharacterView {
     this.previous = { x: player.x, y: player.y };
     this.ripple = scene.add.image(player.x, player.y, 'ripple-0').setVisible(false);
     this.gun = scene.add.image(player.x, player.y, HELD_WEAPONS[player.weapon].key);
+    this.snore = scene.add.image(0, 0, 'snore').setDepth(flashDepth).setVisible(false);
     this.flash = scene.add.image(0, 0, 'muzzleFlash-0').setOrigin(0, 0.5).setDepth(flashDepth).setVisible(false);
   }
 
@@ -96,17 +100,19 @@ export class PlayerView extends CharacterView {
     this.previous = { x: this.player.x, y: this.player.y };
   }
 
-  /** `seatFacing` is the way their chair faces, if they're sitting. */
+  /** `seat` is the chair or bed they're in, if any. */
   update(
     alpha: number,
-    seatFacing: Facing | undefined,
+    seat: Prop | undefined,
     isWading: (x: number, y: number) => boolean,
     deltaMs: number,
     depthAt: (feetY: number) => number,
   ): void {
     const { player, previous } = this;
     const { aim, weapon, sickness } = player;
-    const seated = seatFacing !== undefined;
+    const seatFacing = seat?.facing;
+    const seated = seat !== undefined;
+    const lying = seat?.kind === 'bed';
     if (seated !== this.wasSeated) {
       this.wasSeated = seated;
       this.hop = { x: previous.x, y: previous.y, ms: 0 };
@@ -125,13 +131,14 @@ export class PlayerView extends CharacterView {
       velocity,
       sickness,
       seatFacing,
+      lying,
       walkFrameMs: wading ? WADE_FRAME_MS : WALK_FRAME_MS,
       deltaMs,
       depthAt,
     });
 
     const moving = velocity.x !== 0 || velocity.y !== 0;
-    const raise = (seated ? SEAT_RAISE : 0) + Math.round(Math.sin(hopped * Math.PI) * SIT_HOP);
+    const raise = (lying ? -BED_DROP : seated ? SEAT_RAISE : 0) + Math.round(Math.sin(hopped * Math.PI) * SIT_HOP);
     const sink = this.wade(x, y + FEET_OFFSET, wading, moving, deltaMs, depthAt) - raise;
     this.body.y += sink;
     // Water is too dark to show one, and in a chair it would only double up with the chair's.
@@ -139,7 +146,8 @@ export class PlayerView extends CharacterView {
     // In front of the chair and any table beside it, unless the chair is turned
     // away: then its back hides theirs.
     const chairFeet = player.y + PROP_TYPES.chair.halfHeight;
-    const depthY = seated ? chairFeet + (seatFacing === 'up' ? -0.3 : 1.5) : y + FEET_OFFSET;
+    // In bed, that's between its two halves, which tucks them in.
+    const depthY = lying ? player.y + PROP_TYPES.bed.halfHeight + 0.5 : seated ? chairFeet + (seatFacing === 'up' ? -0.3 : 1.5) : y + FEET_OFFSET;
     this.body.setDepth(depthAt(depthY));
 
     const { handY } = GRIPS[this.facing];
@@ -171,14 +179,23 @@ export class PlayerView extends CharacterView {
     const across = (muzzle.y - hand.y) * (flipGun ? -1 : 1);
     this.muzzle.x = gunX + Math.cos(aim) * along - Math.sin(aim) * across;
     this.muzzle.y = gunY + Math.sin(aim) * along + Math.cos(aim) * across;
-    this.hideBelowWater(sink);
+    this.hideBelowWater(lying ? 0 : sink);
+    this.gun.setVisible(!lying);
+    const snoring = lying && hopped === 1;
+    this.snore.setVisible(snoring);
+    if (snoring) {
+      const risen = (this.body.scene.time.now % SNORE_MS) / SNORE_MS;
+      this.snore
+        .setPosition(Math.round(x + 7 + Math.sin(risen * 6) * 2), Math.round(y - 6 - risen * 13))
+        .setAlpha(Math.min(1, (1 - risen) * 2));
+    }
 
     this.flash.setVisible(this.flashAgeMs < FLASH_MS).setPosition(this.muzzle.x, this.muzzle.y).setRotation(aim);
     this.flashAgeMs += deltaMs;
   }
 
   destroy(): void {
-    for (const image of [this.body, this.gun, this.ripple, this.flash, this.shadow.image]) image.destroy();
+    for (const image of [this.body, this.gun, this.ripple, this.flash, this.snore, this.shadow.image]) image.destroy();
   }
 
   /** Hops into water and back out of it, with splashes. Returns how far to lower the body, px. */

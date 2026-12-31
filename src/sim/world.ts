@@ -1,5 +1,5 @@
 import type { Rect } from './structures';
-import { PROP_TYPES, type Prop, type PropKind } from './props';
+import { PROP_TYPES, startsOff, type Prop, type PropKind } from './props';
 
 export const TILE_SIZE = 16;
 
@@ -19,6 +19,8 @@ export const Tile = {
   WoodWindow: 12, // a window in a wooden wall
   Grass: 13,
   Path: 14,
+  InnerDoor: 15, // between rooms of a building, closed
+  InnerDoorOpen: 16,
 } as const;
 export type Tile = (typeof Tile)[keyof typeof Tile];
 
@@ -39,6 +41,8 @@ export const MAX_HP: Record<Tile, number> = {
   [Tile.WoodWindow]: 1,
   [Tile.Grass]: 0,
   [Tile.Path]: 0,
+  [Tile.InnerDoor]: 2,
+  [Tile.InnerDoorOpen]: 0,
 };
 
 const NOT_SOLID: ReadonlySet<Tile> = new Set([
@@ -49,6 +53,7 @@ const NOT_SOLID: ReadonlySet<Tile> = new Set([
   Tile.Pier,
   Tile.Grass,
   Tile.Path,
+  Tile.InnerDoorOpen,
 ]);
 const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
   Tile.Brick,
@@ -56,6 +61,7 @@ const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
   Tile.Window,
   Tile.WoodWindow,
   Tile.Door,
+  Tile.InnerDoor,
 ]);
 
 /** Whether this is open ground outside a building. */
@@ -63,11 +69,26 @@ export const isOutdoors = (tile: Tile) => tile === Tile.Floor || tile === Tile.G
 
 export const isWindow = (tile: Tile) => tile === Tile.Window || tile === Tile.WoodWindow;
 
+export const isClosedDoor = (tile: Tile) => tile === Tile.Door || tile === Tile.InnerDoor;
+export const isOpenDoor = (tile: Tile) => tile === Tile.DoorOpen || tile === Tile.InnerDoorOpen;
+
+const OPPOSITE_DOOR = new Map<Tile, Tile>([
+  [Tile.Door, Tile.DoorOpen],
+  [Tile.DoorOpen, Tile.Door],
+  [Tile.InnerDoor, Tile.InnerDoorOpen],
+  [Tile.InnerDoorOpen, Tile.InnerDoor],
+]);
+
+export const contains = ({ x, y, width, height }: Rect, tx: number, ty: number) =>
+  tx >= x && ty >= y && tx < x + width && ty < y + height;
+
 export type DamageResult = 'none' | 'damaged' | 'destroyed';
 
 export class World {
   /** Every house and ruin, walls included. They stay listed however damaged they get. */
   readonly buildings: Rect[] = [];
+  /** Closets and side rooms within buildings. Each includes any outer walls beside it, but not the walls dividing it off. */
+  readonly rooms: Rect[] = [];
   private readonly tiles: Uint8Array;
   private readonly hp: Uint8Array;
   private readonly propsByTile = new Map<number, Prop>();
@@ -108,13 +129,18 @@ export class World {
 
   /** The house or ruin that this is within, if any. */
   buildingAt(tx: number, ty: number): Rect | undefined {
-    return this.buildings.find((b) => tx >= b.x && ty >= b.y && tx < b.x + b.width && ty < b.y + b.height);
+    return this.buildings.find((building) => contains(building, tx, ty));
+  }
+
+  /** The closet or side room that this is within, if any. */
+  roomAt(tx: number, ty: number): Rect | undefined {
+    return this.rooms.find((room) => contains(room, tx, ty));
   }
 
   /** Whether this is part of a house, inside or out. */
   isBuilding(tx: number, ty: number): boolean {
     const tile = this.get(tx, ty);
-    return BUILDING_PARTS.has(tile) || tile === Tile.WoodFloor || tile === Tile.DoorOpen;
+    return BUILDING_PARTS.has(tile) || tile === Tile.WoodFloor || isOpenDoor(tile);
   }
 
   /** Whether this is neither wall nor water. Players can wade, but villagers stay on dry land. */
@@ -136,7 +162,8 @@ export class World {
 
   addProp(kind: PropKind, tx: number, ty: number, extra: Partial<Pick<Prop, 'flickers' | 'facing'>> = {}): Prop {
     const { flickers = false, facing = 'down' } = extra;
-    const prop: Prop = { id: this.nextPropId++, kind, tx, ty, hp: PROP_TYPES[kind].hp, flickers, on: true, facing };
+    const on = !startsOff(kind);
+    const prop: Prop = { id: this.nextPropId++, kind, tx, ty, hp: PROP_TYPES[kind].hp, flickers, on, facing };
     this.propsByTile.set(ty * this.width + tx, prop);
     return prop;
   }
@@ -154,9 +181,8 @@ export class World {
 
   /** Opens or closes a door. Its remaining hit points carry over. */
   toggleDoor(tx: number, ty: number): void {
-    const tile = this.get(tx, ty);
-    if (tile !== Tile.Door && tile !== Tile.DoorOpen) return;
-    this.tiles[ty * this.width + tx] = tile === Tile.Door ? Tile.DoorOpen : Tile.Door;
+    const toggled = OPPOSITE_DOOR.get(this.get(tx, ty));
+    if (toggled !== undefined) this.tiles[ty * this.width + tx] = toggled;
   }
 
   damage(tx: number, ty: number, amount: number): DamageResult {

@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { Prop } from '../sim/props';
+import { isFurniture, type Prop } from '../sim/props';
 import { Tile, TILE_SIZE, type World } from '../sim/world';
 import type { Glow } from './Darkness';
 import { hash } from './tileset';
@@ -91,7 +91,13 @@ export class Ambience {
         often(EMBERS_PER_FIRE, () => this.addEmber(image));
         often(SMOKE_PER_FIRE, () => this.addSmoke(image));
       }
-      if (this.night && prop.kind !== 'floorLamp' && lights[0]?.visible) {
+      if (prop.kind === 'outhouse' && prop.on) often(SMOKE_PER_FIRE, () => this.addSmoke({ x: image.x, y: image.y + 4 }, 0x9dbb54));
+      if (prop.kind === 'barrel' && prop.on) {
+        const cap = { x: image.x, y: image.y - 10 };
+        often(EMBERS_PER_FIRE, () => this.addEmber(cap));
+        often(SMOKE_PER_FIRE, () => this.addSmoke(cap));
+      }
+      if (this.night && !isFurniture(prop.kind) && prop.kind !== 'mushroom' && lights[0]?.visible) {
         // Light catching the ripples nearby
         often(REFLECTIONS_PER_LIGHT, () => {
           const x = image.x + between(-1, 1) * REFLECTION_REACH.x;
@@ -176,7 +182,7 @@ export class Ambience {
     });
   }
 
-  private addEmber(fire: Phaser.GameObjects.Image): void {
+  private addEmber(fire: { x: number; y: number }): void {
     this.add({
       x: fire.x + between(-3, 3),
       y: fire.y - between(6, 12),
@@ -189,7 +195,7 @@ export class Ambience {
     });
   }
 
-  private addSmoke(fire: Phaser.GameObjects.Image): void {
+  private addSmoke(fire: { x: number; y: number }, color = 0xb0a8b4): void {
     const size = pick([2, 3]);
     this.add({
       x: fire.x + between(-2, 2),
@@ -199,7 +205,7 @@ export class Ambience {
       sway: 2,
       life: between(1.6, 2.8),
       alpha: 0.3,
-      color: 0xb0a8b4,
+      color,
       width: size,
       height: size,
     });

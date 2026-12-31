@@ -14,7 +14,7 @@ npm test        # Vitest, takes a few seconds
 npm run build   # type check, then build to dist/
 ```
 
-**Controls:** WASD or arrows move, mouse aims and shoots (hold to keep firing), Q switches weapon, E uses the nearest door, lamp or chair, R makes a new map.
+**Controls:** WASD or arrows move, mouse aims and shoots (hold to keep firing), Q switches weapon, E uses the nearest door, lamp, chair, bed, fridge or outhouse, R makes a new map.
 
 ## Architecture
 
@@ -36,8 +36,13 @@ npm run build   # type check, then build to dist/
 | `generate.ts` | Cave generation, and the order everything is generated in |
 | `layout.ts` | Where clearings, houses, ruins and lakes go |
 | `structures.ts` | How a house, ruin or lake is built from tiles |
+| `rooms.ts` | Floor plans: closets and side rooms in bigger buildings |
 | `props.ts` | Prop types (hit points, hitboxes) and where they are placed |
-| `furniture.ts` | Tables, chairs and floor lamps inside houses |
+| `furniture.ts` | Tables, chairs, beds, floor lamps, wardrobes and fridges inside houses |
+| `barrels.ts` | Where explosive barrels go |
+| `wild.ts` | Outhouses, boulders, stumps, logs, mushrooms, reeds and lily pads |
+| `ground.ts` | `isClearGround`: whether something solid can go on a tile outdoors. Shared by the two above |
+| `sconces.ts` | Lanterns on the outside walls of some houses |
 | `paths.ts` | Worn paths joining the spawn, clearings, open areas and front doors |
 | `plants.ts` | Grassy regions, and the trees and bushes in them |
 | `npcs.ts` | Villager spawning and behaviour |
@@ -53,11 +58,12 @@ npm run build   # type check, then build to dist/
 | `GameScene.ts` | The Phaser scene: input, event effects, camera, light sources, plants swaying, water, prompts. `DEPTH` lists the drawing order |
 | `shadows.ts` | Shadows of props and characters: slanted outlines by day, patches at night |
 | `Ambience.ts` | Fireflies, dust, falling leaves, embers, smoke, glints on water, bits of grass underfoot |
-| `roomLight.ts` | Light from floor lamps, stopped by walls but not by windows, open doors or holes |
+| `roomLight.ts` | Light from floor lamps, open fridges and sconces, stopped by walls but not by windows, open doors or holes |
 | `Darkness.ts` | At night, dims the scene, except around lamps, fires, explosions, players, muzzle flashes and shots in flight. `AMBIENT` sets how dark |
 | `CharacterView.ts` | Shared character animation: facing, walk, idle, vomiting, green tint |
-| `PlayerView.ts`, `NpcView.ts` | Add the held weapon, muzzle flash, wading and sitting; and the health bar, hurt flash and death |
+| `PlayerView.ts`, `NpcView.ts` | Add the held weapon, muzzle flash, wading, sitting and sleeping; and the health bar, hurt flash and death |
 | `GrenadeView.ts`, `GasView.ts` | The thrown fish and its cloud |
+| `LooseBarrelView.ts` | A pierced barrel flying about |
 | `tileset.ts` | Tile art, and choosing a tile's frame from its neighbours |
 | `characterArt.ts`, `propArt.ts`, `weaponArt.ts` | The other art, much of it as rows of characters |
 | `treeArt.ts` | Tree species, and drawing clumps of leaves |
@@ -85,19 +91,25 @@ How co-op works:
 
 ## How the game works now
 
-- **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, paths, and last grass and plants. Most houses cluster in the clearings, around a well or campfire.
+- **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, paths, then grass and plants, sconces, barrels, and last outhouses and wild things. Most houses cluster in the clearings, around a well or campfire.
 - **Tiles:** dirt, stone, wood and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over. Some lakes have a pier, which is ordinary dry ground.
 - **Houses:** about half are wood and half brick, ruins included, and each is all one material. Wooden walls break in 4 shots or one direct rocket. Brick takes 10 shots or two rockets. Each material has its own window tile, so that window frames keep matching when the walls around them are gone; use `isWindow` to check for either.
+- **Large buildings and rooms:** about a third of houses have a side of 9 to 13 tiles, and most of those have one or two side rooms (`planRooms`), as do large ruins. Each opens onto the main room, where the front door always is. `world.rooms` lists them: a room includes the outer walls beside it, but not its dividing walls, so that broken walls show the right floor. Inner doors are their own tiles (`Tile.InnerDoor`, `Tile.InnerDoorOpen`), slim and pale where front doors are sturdy and strongly coloured. Each kind has three designs (`DOORS` in `tileset.ts`), picked by hash per building; use `isClosedDoor` and `isOpenDoor` to check for either kind.
 - **Day and night:** half of all seeds are each (`isNight`). Night has `Darkness`. Day has a brighter copy of the ground tiles (`paintDayTileset`), slanted shadows, and lamps that start switched off. New ground art should be drawn in night colours; the day version is worked out from it.
-- **Lighting:** at night, `Darkness` fills a small texture with `AMBIENT`, adds a `Glow` for each light, and multiplies it over the scene. To make something light its surroundings, yield a glow for it in `GameScene.glows()`. Whatever should stay bright itself goes above `DEPTH.darkness`. Only floor lamps are stopped by walls: `roomLight.ts` works out each one's light once, and again when a door or wall nearby changes (`relightRooms`). Street lamps, fires and players shine through walls.
+- **Lighting:** at night, `Darkness` fills a small texture with `AMBIENT`, adds a `Glow` for each light, and multiplies it over the scene. To make something light its surroundings, yield a glow for it in `GameScene.glows()`. Whatever should stay bright itself goes above `DEPTH.darkness`. Only floor lamps, fridges and sconces (`room` in `LIGHTS`) are stopped by walls: `roomLight.ts` works out each one's light once, and again when a door or wall nearby changes (`relightRooms`). Street lamps, fires and players shine through walls.
 - **Particles:** `Ambience` only makes them in or near the view, up to `MAX_MOTES`. They and all lighting are cosmetic, so they aren't sent in co-op.
 - **Swaying plants** switch between drawings with their upper rows shifted (`swayTexture`), rather than rotating, which would blur the pixels.
-- **Indoor floors:** each building has one of `INDOOR_FLOORS` in `tileset.ts`, picked by hash. The user picked these, and turned down checkered tiles and cobbles. That's only a look: they're all `Tile.WoodFloor`, and `world.buildingAt` says which building a tile belongs to.
+- **Indoor floors:** each building has one of `INDOOR_FLOORS` in `tileset.ts`, picked by hash, and its side rooms always have a different one. The user picked these, and turned down checkered tiles and cobbles. That's only a look: they're all `Tile.WoodFloor`, and `world.buildingAt` and `world.roomAt` say which building and side room a tile belongs to.
 - **Props:** trash cans, lamps, crates, wells and campfires are solid. Bushes are not, and bullets damage them on the way through. Everything can be destroyed, leaving rubble in matching colours that stays until the map changes (cosmetic, so a guest who joins later doesn't see older rubble). One lamp in three flickers.
-- **Furniture:** about two houses in three have some: tables (always with a chair), chairs and floor lamps. They are ordinary solid props, and floor lamps switch on and off like street lamps (`isLamp` covers both). Placed after the other props, so changing furniture doesn't move them.
+- **Furniture:** about two houses in three have some: tables (always with a chair), chairs, beds, floor lamps, wardrobes, and at most one fridge per house. They are ordinary solid props, and floor lamps switch on and off like street lamps (`isLamp` covers both). Wardrobes and fridges always stand against a wall above them, facing down the screen, with open floor in front. Fridges start closed, and give off light blue light while open. `prop.on` means lit for lamps and open for fridges and outhouses, and `isSwitchable` covers them all. Placed after the other props, so changing furniture doesn't move them.
+- **Explosive barrels:** groups of one to three, 5 to 7 groups a map. The first shot sets one alight (`prop.on`), and it explodes exactly like a rocket after `BARREL_BURN_TICKS`, or at once on the third shot. Another explosion sets it off after `BARREL_FUSE_TICKS`. `PIERCE_CHANCE` of the time, that first shot tears a hole in its side instead: the prop is replaced by a `LooseBarrel`, which is pushed about by its own flame and bounces off walls, props and people until it explodes. Groups are kept too far apart to set each other off, so that chains stay short.
+- **Sconces:** on about two houses in five, by the front door where possible, and never on the back wall, which can't be seen. They're lamps (`isLamp`), but sit on a wall tile, facing outwards: `groundTile` gives the open tile in front, where their light starts. They can only be switched or shot from that side, and fall when their wall does.
 - **Paths:** `Tile.Path` is only a look; it plays like bare floor. One search outwards from the spawn finds the easiest way back from everywhere, so routes merge like a tree. Main paths are two tiles wide, and those to doors are one. Grass and new plants keep off them.
 - **Plants:** five species of tree (cosmetic, picked by hash) and dead trees. Only the trunk is solid. They grow mostly on `Tile.Grass`, with a few on bare floor, and never where they'd hide a building or another prop. Trees go see-through while the local player is behind them. Walls broken inside a meadow leave bare floor.
 - **Sitting:** E beside a chair sits down; E or moving gets up. While seated, a player's position is the middle of the chair, which is inside a solid prop, so use `standingSpot` for anywhere that needs open ground. They can still shoot.
+- **Beds** are two props, because there's one prop per tile: `bed` (the head, with the pillow, against a wall) and `bedFoot` below it. The foot passes any damage on to the head, and they're destroyed together. Lying down is a `Seat` like a chair's, with the player drawn between the two halves, which tucks them in. They can't shoot in bed (`isInBed`).
+- **Outhouses:** beside about one house in four. The door opens (`prop.on`), but nobody can go in. Destroying one releases the same gas cloud as a fish grenade.
+- **Wild things:** boulders, stumps and logs are solid. Mushrooms, reeds and lily pads aren't, and shots pass over lily pads. Mushrooms grow in clumps by rock and rotting wood, and glow faintly at night only. Reeds and lily pads are the only props on water.
 - **Weapons:** gun, rocket launcher (area damage) and fish grenade (bounces, breaks windows, then releases gas that makes people vomit). Ammo is unlimited. Blasts and gas ignore walls.
 - **Villagers:** neutral, 5 health. They wander near home, and flee when hurt or near an explosion. They can't open doors.
 - **The player has no health yet.** Gas still makes them vomit, which slows them and stops them attacking.
@@ -108,7 +120,7 @@ How co-op works:
 - **Generation order affects every map.** Adding or removing a random call changes everything generated after it for existing seeds. That's acceptable at this stage, but worth mentioning to the user.
 - **Rock boundaries are overlays.** Harder rock reaches into softer rock through extra map layers (`blendFrame`), so `refreshTile` has to update those along with the tile itself.
 - **`isSolid` and `isDryLand` are not opposites.** `isSolid` means a wall: it stops everyone and bullets, and is used for drawing edges. Water is neither solid nor dry land. Neither check includes props.
-- **Side or front door?** `runsNorthSouth` in `tileset.ts` relies on outdoor ground (`isOutdoors`: floor, grass or path) being directly outside houses, and on broken house walls becoming `Tile.WoodFloor`. Any new outdoor ground tile must be added to `isOutdoors`.
+- **Side or front door?** `runsNorthSouth` in `tileset.ts` relies on outdoor ground (`isOutdoors`: floor, grass or path) being directly outside houses, and on broken house walls becoming `Tile.WoodFloor`. Inner doors use `leadsSideways` instead, which checks which side their room is on. Any new outdoor ground tile must be added to `isOutdoors`.
 - **Bullets start in line with the player's centre**, not at the gun. The picture starts at the barrel and blends onto the true path, so aiming stays exact.
 - Characters face where they aim, not where they walk, and walk backwards when retreating. The exception is sitting: then they face the way the chair does, and only the weapon follows the aim.
 - `world.ts` and `props.ts` import each other. That works because neither uses the other while loading.
@@ -117,15 +129,17 @@ How co-op works:
 
 - Art stays pixellated and generated in code, with distinct tile types and random variety within each.
 - Screen shake should be subtle. It has been reduced twice; `SCREEN_SHAKE` in `GameScene.ts` scales all of it.
-- Generation should look deliberate: buildings mostly in clusters, lamps mostly near buildings, trash cans uncommon and only beside buildings or lamps. "Tends to", not strict rules.
+- Generation should look deliberate: buildings mostly in clusters, lamps mostly near buildings, trash cans and crates uncommon, with cans only beside buildings or lamps. "Tends to", not strict rules.
+- Furniture shouldn't stand right by a front door: `ENTRANCE_REACH` keeps two tiles clear inside it.
 - Furniture shouldn't bunch up: tables in one room are kept apart (`TABLE_SPACING`), since each brings its own chairs.
-- Windows are mostly glass, and door edges match wall edges.
+- Windows are mostly glass, with a slick, reflective look (`drawGlass`), and door edges match wall edges.
 - They like how dark the night maps are.
+- Fridge light should be faint. The first version was "way too bright".
 - The character is meant to look slightly cross-eyed from the front. Don't "fix" it.
 
 ## Things to be careful with
 
-- **Rapid flashing.** The gun's light is weak and fades for longer than the time between shots, so that holding the trigger doesn't strobe. Keep it that way.
+- **Rapid flashing.** The gun's light is weak and fades for longer than the time between shots, so that holding the trigger doesn't strobe. Keep it that way. Likewise, `GROUP_SPACING` in `barrels.ts` stops long chains of explosions.
 
 ## Checking changes
 
