@@ -1,6 +1,7 @@
 import { createRng } from '../sim/rng';
-import type { PropKind } from '../sim/props';
+import { isLamp, type Facing, type Prop, type PropKind } from '../sim/props';
 import { drawPixels } from './pixels';
+import { deadTreeTexture, drawLeaves, treeTexture } from './treeArt';
 
 const OUTLINE = '#0f0b14';
 const BUSH_VARIANTS = 4;
@@ -9,8 +10,10 @@ const CAN_COLORS = [
   { L: '#7fae8a', l: '#5b8a69', g: '#4a7557', k: '#375a43', d: '#2d4a38' }, // green
 ];
 
-export const LAMP_ON = 'lamp-on';
-export const LAMP_OFF = 'lamp-off';
+const TABLE_VARIANTS = 3;
+
+export const lampTexture = (kind: PropKind, on: boolean) => `${kind}-${on ? 'on' : 'off'}`;
+const chairTexture = (facing: Facing) => `chair-${facing}`;
 export const CAMPFIRE_FRAMES = 4;
 export const campfireTexture = (frame: number) => `campfire-${frame % CAMPFIRE_FRAMES}`;
 
@@ -21,11 +24,20 @@ export const PROP_DEBRIS_COLORS: Record<PropKind, string> = {
   crate: '#c08d54',
   well: '#959bb0',
   campfire: '#ff9a3c',
+  table: '#c08550',
+  chair: '#b5793f',
+  floorLamp: '#f3d9a0',
+  tree: '#8a6542',
+  deadTree: '#8c8078',
 };
 
 /** The texture for a prop, given a random number that picks among its looks. */
-export function propTexture(kind: PropKind, random: number): string {
-  if (kind === 'lamp') return LAMP_ON;
+export function propTexture({ kind, facing }: Prop, random: number): string {
+  if (isLamp(kind)) return lampTexture(kind, true);
+  if (kind === 'table') return `table-${random % TABLE_VARIANTS}`;
+  if (kind === 'chair') return chairTexture(facing);
+  if (kind === 'tree') return treeTexture(random);
+  if (kind === 'deadTree') return deadTreeTexture(random);
   if (kind === 'bush') return `bush-${random % BUSH_VARIANTS}`;
   if (kind === 'campfire') return campfireTexture(0);
   if (kind === 'crate' || kind === 'well') return kind;
@@ -40,8 +52,22 @@ interface Art {
 }
 
 export const PROP_ART: Art[] = [
-  { key: LAMP_ON, width: 12, height: 40, paint: (ctx) => drawLamp(ctx, true) },
-  { key: LAMP_OFF, width: 12, height: 40, paint: (ctx) => drawLamp(ctx, false) },
+  ...[true, false].flatMap((on): Art[] => [
+    { key: lampTexture('lamp', on), width: 12, height: 40, paint: (ctx) => drawLamp(ctx, on) },
+    { key: lampTexture('floorLamp', on), width: 12, height: 26, paint: (ctx) => drawFloorLamp(ctx, on) },
+  ]),
+  ...Array.from({ length: TABLE_VARIANTS }, (_, i) => ({
+    key: `table-${i}`,
+    width: 16,
+    height: 16,
+    paint: (ctx: CanvasRenderingContext2D) => drawTable(ctx, i),
+  })),
+  ...(['up', 'down', 'left', 'right'] as const).map((facing) => ({
+    key: chairTexture(facing),
+    width: 14,
+    height: 16,
+    paint: (ctx: CanvasRenderingContext2D) => drawChair(ctx, facing),
+  })),
   { key: 'crate', width: 14, height: 16, paint: drawCrate },
   { key: 'well', width: 18, height: 26, paint: drawWell },
   ...Array.from({ length: CAMPFIRE_FRAMES }, (_, i) => ({
@@ -216,6 +242,137 @@ function drawLamp(ctx: CanvasRenderingContext2D, on: boolean): void {
   fill(dark, 3, 10, 6, 1);
 }
 
+function drawFloorLamp(ctx: CanvasRenderingContext2D, on: boolean): void {
+  const colors = {
+    o: OUTLINE,
+    L: on ? '#fff3c4' : '#a3957c', // shade: light, main, shaded
+    l: on ? '#ffd98a' : '#857861',
+    d: on ? '#e0a95c' : '#675c4b',
+    m: '#a98a52', // brass
+    k: '#6f5733',
+  };
+  drawPixels(ctx, colors, [
+    '...oooooo...',
+    '..oLLllldo..',
+    '..oLLllldo..',
+    '.oLLLlllddo.',
+    '.oLLLllllddo',
+    'oLLLLllllddo',
+    'oLLLlllldddo',
+    'oooooooooooo',
+    ...Array.from({ length: 13 }, () => '....omko....'),
+    '...oomkoo...',
+    '..ommmmkko..',
+    '.ommmmkkkko.',
+    '.okkkkkkkko.',
+    '..oooooooo..',
+  ]);
+}
+
+const FURNITURE = { o: OUTLINE, L: '#d69a5e', l: '#b5793f', d: '#8a5730', k: '#643d23' };
+
+function drawTable(ctx: CanvasRenderingContext2D, variant: number): void {
+  drawPixels(ctx, FURNITURE, [
+    '.oooooooooooooo.',
+    'oLLLLLLLLLLLLLLo',
+    'oLlllllllllllldo',
+    'oLlllllllllllldo',
+    'oLddddllllddlldo',
+    'oLlllllllllllldo',
+    'oLlllllllllllldo',
+    'oLllldddddlllldo',
+    'oLlllllllllllldo',
+    'oddddddddddddddo',
+    'okkkkkkkkkkkkkko',
+    'oooooooooooooooo',
+    'oldo........oldo',
+    'oldo........oldo',
+    'oldo........oldo',
+    '.oo..........oo.',
+  ]);
+  if (variant === 1) {
+    // A plate of food and a mug
+    drawPixels(ctx, { w: '#e8e4da', s: '#b9b3a8', f: '#c8553d', g: '#6da04f', b: '#5f8fc4', c: '#3c2a20' }, [
+      '..wwww....',
+      '.wwffww.bb',
+      '.wfggfw.cb',
+      '.swwwws.bb',
+      '..ssss....',
+    ], 2, 3);
+  } else if (variant === 2) {
+    // An open book
+    drawPixels(ctx, { w: '#efe7d2', s: '#a89f8a', r: '#8c3b46' }, [
+      'rwwwrwwwr',
+      'rwsswsswr',
+      'rwwwrwwwr',
+      'rwsswswwr',
+      'rrrrrrrrr',
+    ], 3, 3);
+  }
+}
+
+/** Facing away shows the back of the backrest; facing the viewer shows the seat. */
+function drawChair(ctx: CanvasRenderingContext2D, facing: Facing): void {
+  const front = [
+    '.oooooooooooo.',
+    'oLLLLLLLLLLLdo',
+    'oLoooooooooodo',
+    'oLlllllllllldo',
+    'oLoooooooooodo',
+    'oLlllllllllldo',
+    'oooooooooooooo',
+    'oLLLLLLLLLLLdo',
+    'oLlllllllllldo',
+    'oLlllllllllldo',
+    'oddddddddddddo',
+    'oooooooooooooo',
+    'oldo......oldo',
+    'oldo......oldo',
+    'oldo......oldo',
+    '.oo........oo.',
+  ];
+  // Low enough to show the head of whoever is sitting here.
+  const back = [
+    '..............',
+    '..............',
+    '..............',
+    '..............',
+    '..............',
+    '.oooooooooooo.',
+    'oLLLLLLLLLLLdo',
+    'oLoooooooooodo',
+    'oLlllllllllldo',
+    'oddddddddddddo',
+    'okkkkkkkkkkkko',
+    'oooooooooooooo',
+    'oldo......oldo',
+    'oldo......oldo',
+    'oldo......oldo',
+    '.oo........oo.',
+  ];
+  // The backrest is on the left, so whoever sits here looks right.
+  const right = [
+    '.oo...........',
+    'oLdo..........',
+    'oLdo..........',
+    'oLdo..........',
+    'oLdo..........',
+    'oLdo..........',
+    'oLdoooooooooo.',
+    'oLdLLLLLLLLLdo',
+    'oLdllllllllldo',
+    'oLdllllllllldo',
+    'oddddddddddddo',
+    'oooooooooooooo',
+    'oldo......oldo',
+    'oldo......oldo',
+    'oldo......oldo',
+    '.oo........oo.',
+  ];
+  const left = right.map((row) => [...row].reverse().join(''));
+  drawPixels(ctx, FURNITURE, { up: back, down: front, left, right }[facing]);
+}
+
 /** A soft ellipse in chunky bands with dithered joins, to be blended additively. */
 function drawLight(ctx: CanvasRenderingContext2D, width: number, height: number, strength: number): void {
   const bands = 5;
@@ -234,33 +391,13 @@ function drawLight(ctx: CanvasRenderingContext2D, width: number, height: number,
 function drawBush(ctx: CanvasRenderingContext2D, variant: number): void {
   const rng = createRng(variant + 300);
   const [width, height] = [20, 16];
-  // Overlapping round clumps of leaves, each lit from the top left.
   const clumps = [
     { x: 5.5, y: 10, r: 4.5 },
     { x: 14, y: 10, r: 4.7 },
     { x: 10, y: 11, r: 4 },
     { x: 8 + rng() * 4, y: 6, r: 4.6 + rng() * 0.8 },
   ];
-  const clumpAt = (x: number, y: number) => clumps.findLast((c) => Math.hypot(x + 0.5 - c.x, y + 0.5 - c.y) <= c.r);
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const clump = clumpAt(x, y);
-      if (!clump) continue;
-      const edge = !clumpAt(x - 1, y) || !clumpAt(x + 1, y) || !clumpAt(x, y - 1) || !clumpAt(x, y + 1);
-      const shade = (x + 0.5 - clump.x + (y + 0.5 - clump.y) * 1.5) / clump.r + (rng() - 0.5) * 0.9;
-      ctx.fillStyle = edge
-        ? OUTLINE
-        : shade < -0.8
-          ? '#7fb85c'
-          : shade < 0.1
-            ? '#4f8a43'
-            : shade < 0.9
-              ? '#3a6b3a'
-              : '#2a4f31';
-      ctx.fillRect(x, y, 1, 1);
-    }
-  }
+  drawLeaves(ctx, rng, clumps, ['#7fb85c', '#4f8a43', '#3a6b3a', '#2a4f31'], width, height);
   if (variant === 0) {
     for (const [x, y] of [[5, 9], [10, 5], [14, 11], [9, 12], [15, 8]]) {
       ctx.fillStyle = '#e0524a'; // berries

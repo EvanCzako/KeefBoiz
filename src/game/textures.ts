@@ -15,6 +15,8 @@ import { drawPixels } from './pixels';
 import { addCharacterFrames } from './CharacterView';
 import { villagerSheet } from './NpcView';
 import { PROP_ART, PROP_DEBRIS_COLORS } from './propArt';
+import { RUBBLE_ART } from './rubbleArt';
+import { TREE_ART } from './treeArt';
 import { WEAPON_ART } from './weaponArt';
 import { drawTileset, PALETTE, TILESET_HEIGHT, TILESET_WIDTH, WALL_TILES } from './tileset';
 
@@ -64,7 +66,7 @@ export function createTextures(scene: Phaser.Scene): void {
 
   draw(scene, 'tiles', TILESET_WIDTH, TILESET_HEIGHT, drawTileset);
 
-  for (const { key, width, height, paint } of [...PROP_ART, ...WEAPON_ART]) draw(scene, key, width, height, paint);
+  for (const { key, width, height, paint } of [...PROP_ART, ...TREE_ART, ...RUBBLE_ART, ...WEAPON_ART]) draw(scene, key, width, height, paint);
 
   const drawDebris = (source: Tile | PropKind, color: string) =>
     draw(scene, debrisKey(source), 2, 2, (ctx) => {

@@ -10,7 +10,7 @@ export const FRAME_HEIGHT = 21;
 export const VIEWS = ['down', 'up', 'side'] as const;
 export type View = (typeof VIEWS)[number];
 
-type Legs = 'stand' | 'stepA' | 'stepB';
+type Legs = 'stand' | 'stepA' | 'stepB' | 'sit';
 interface Pose {
   legs: Legs;
   bob: number; // how far the upper body is shifted down, px
@@ -32,11 +32,15 @@ const POSES: Pose[] = [
   { legs: 'stand', bob: 1, swing: 1, sick: { stream: null } },
   { legs: 'stand', bob: 2, swing: 1, sick: { stream: 0 } },
   { legs: 'stand', bob: 2, swing: 0, sick: { stream: 1 } },
+  // Sitting: breathing
+  { legs: 'sit', bob: 0, swing: 0 },
+  { legs: 'sit', bob: 1, swing: 0 },
 ];
 export const IDLE_POSES = [0, 1];
 export const WALK_POSES = [2, 3, 4, 5];
 export const HEAVE_POSE = 6;
 export const SPEW_POSES = [7, 8];
+export const SIT_POSES = [9, 10];
 export const POSE_COUNT = POSES.length;
 export const poseBob = (pose: number) => POSES[pose].bob;
 
@@ -146,6 +150,14 @@ const FRONT_LEGS: Record<Legs, string[]> = {
     '...okkko.ooo....',
     '...ooooo........',
   ],
+  // Knees towards the viewer
+  sit: [
+    '..oppppppppqqo..',
+    '..oppppooqqqqo..',
+    '..oqqqo..oqqqo..',
+    '..okkko..okkko..',
+    '..ooooo..ooooo..',
+  ],
 };
 
 const SIDE_LEGS: Record<Legs, string[]> = {
@@ -169,6 +181,13 @@ const SIDE_LEGS: Record<Legs, string[]> = {
     '..opppo.oqqqo...',
     '..okkko.okkkko..',
     '..ooooo.oooooo..',
+  ],
+  sit: [
+    '....opppppppo...',
+    '....oqqqqqppo...',
+    '....ooooooqpo...',
+    '.........okkkko.',
+    '.........oooooo.',
   ],
 };
 

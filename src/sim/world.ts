@@ -14,6 +14,9 @@ export const Tile = {
   DoorOpen: 8,
   Water: 9,
   Pier: 10,
+  WoodWall: 11,
+  WoodWindow: 12, // a window in a wooden wall
+  Grass: 13,
 } as const;
 export type Tile = (typeof Tile)[keyof typeof Tile];
 
@@ -24,12 +27,15 @@ export const MAX_HP: Record<Tile, number> = {
   [Tile.Stone]: 6,
   [Tile.Bedrock]: 0,
   [Tile.WoodFloor]: 0,
-  [Tile.Brick]: 5,
+  [Tile.Brick]: 10, // survives a direct rocket hit; a second one breaks it
   [Tile.Window]: 1,
   [Tile.Door]: 3,
   [Tile.DoorOpen]: 0,
   [Tile.Water]: 0,
   [Tile.Pier]: 0,
+  [Tile.WoodWall]: 4,
+  [Tile.WoodWindow]: 1,
+  [Tile.Grass]: 0,
 };
 
 const NOT_SOLID: ReadonlySet<Tile> = new Set([
@@ -38,8 +44,20 @@ const NOT_SOLID: ReadonlySet<Tile> = new Set([
   Tile.DoorOpen,
   Tile.Water,
   Tile.Pier,
+  Tile.Grass,
 ]);
-const BUILDING_PARTS: ReadonlySet<Tile> = new Set([Tile.Brick, Tile.Window, Tile.Door]);
+const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
+  Tile.Brick,
+  Tile.WoodWall,
+  Tile.Window,
+  Tile.WoodWindow,
+  Tile.Door,
+]);
+
+/** Whether this is open ground outside a building. */
+export const isOutdoors = (tile: Tile) => tile === Tile.Floor || tile === Tile.Grass;
+
+export const isWindow = (tile: Tile) => tile === Tile.Window || tile === Tile.WoodWindow;
 
 export type DamageResult = 'none' | 'damaged' | 'destroyed';
 
@@ -82,6 +100,12 @@ export class World {
     return !NOT_SOLID.has(this.get(tx, ty));
   }
 
+  /** Whether this is part of a house, inside or out. */
+  isBuilding(tx: number, ty: number): boolean {
+    const tile = this.get(tx, ty);
+    return BUILDING_PARTS.has(tile) || tile === Tile.WoodFloor || tile === Tile.DoorOpen;
+  }
+
   /** Whether this is neither wall nor water. Players can wade, but villagers stay on dry land. */
   isDryLand(tx: number, ty: number): boolean {
     return !this.isSolid(tx, ty) && this.get(tx, ty) !== Tile.Water;
@@ -99,16 +123,21 @@ export class World {
     return [...this.propsByTile.values()].find((prop) => prop.id === id);
   }
 
-  addProp(kind: PropKind, tx: number, ty: number, flickers = false): Prop {
-    const prop = { id: this.nextPropId++, kind, tx, ty, hp: PROP_TYPES[kind].hp, flickers, on: true };
+  addProp(kind: PropKind, tx: number, ty: number, extra: Partial<Pick<Prop, 'flickers' | 'facing'>> = {}): Prop {
+    const { flickers = false, facing = 'down' } = extra;
+    const prop: Prop = { id: this.nextPropId++, kind, tx, ty, hp: PROP_TYPES[kind].hp, flickers, on: true, facing };
     this.propsByTile.set(ty * this.width + tx, prop);
     return prop;
+  }
+
+  removeProp(prop: Prop): void {
+    this.propsByTile.delete(prop.ty * this.width + prop.tx);
   }
 
   damageProp(prop: Prop, amount: number): DamageResult {
     prop.hp -= amount;
     if (prop.hp > 0) return 'damaged';
-    this.propsByTile.delete(prop.ty * this.width + prop.tx);
+    this.removeProp(prop);
     return 'destroyed';
   }
 

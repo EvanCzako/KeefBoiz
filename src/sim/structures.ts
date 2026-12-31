@@ -1,5 +1,5 @@
 import { randomInt, type Rng } from './rng';
-import { Tile, type World } from './world';
+import { MAX_HP, Tile, type World } from './world';
 
 // Things built out of tiles. All of them clear a one-tile path right around
 // themselves, so none can ever cut one part of the cave off from another.
@@ -17,9 +17,16 @@ export interface Point {
   ty: number;
 }
 
+/** What a building's walls are made of, and the windows that go with them. */
+const BRICK = { wall: Tile.Brick, window: Tile.Window };
+const WOOD = { wall: Tile.WoodWall, window: Tile.WoodWindow };
+const WOOD_CHANCE = 0.5;
+const pickMaterial = (rng: Rng) => (rng() < WOOD_CHANCE ? WOOD : BRICK);
+
 const WINDOWED_CHANCE = 0.7;
 const MAX_WINDOWS = 4;
 const RUIN_WALL_CHANCE = 0.6;
+const RUIN_MAX_DAMAGE = 0.6; // as a fraction of a wall's hit points
 const PIER_CHANCE = 0.6;
 
 type Opening = [tx: number, ty: number];
@@ -47,13 +54,14 @@ function clearSite(
 
 /** `facing` is somewhere the door should tend to face, such as the middle of a village. */
 export function buildHouse(world: World, rng: Rng, site: Rect, facing?: Point): void {
+  const { wall, window } = pickMaterial(rng);
   const openings: Opening[] = []; // wall tiles that could hold a door or window
   clearSite(
     world,
     site,
     () => Tile.WoodFloor,
     (tx, ty, corner) => {
-      world.set(tx, ty, Tile.Brick);
+      world.set(tx, ty, wall);
       if (!corner) openings.push([tx, ty]);
     },
   );
@@ -73,19 +81,20 @@ export function buildHouse(world: World, rng: Rng, site: Rect, facing?: Point): 
 
   if (rng() < WINDOWED_CHANCE) {
     const windows = randomInt(rng, 1, MAX_WINDOWS);
-    for (let i = 0; i < windows; i++) world.set(...takeOpening(), Tile.Window);
+    for (let i = 0; i < windows; i++) world.set(...takeOpening(), window);
   }
 }
 
 /** A house that has mostly fallen down. */
 export function buildRuin(world: World, rng: Rng, site: Rect): void {
+  const { wall } = pickMaterial(rng);
   const openings: Opening[] = [];
   const rubble = () => (rng() < 0.55 ? Tile.WoodFloor : Tile.Floor);
   clearSite(world, site, rubble, (tx, ty, corner) => {
     if (!corner) openings.push([tx, ty]);
     if (rng() < RUIN_WALL_CHANCE) {
-      world.set(tx, ty, Tile.Brick);
-      world.damage(tx, ty, randomInt(rng, 0, 3));
+      world.set(tx, ty, wall);
+      world.damage(tx, ty, randomInt(rng, 0, Math.floor(MAX_HP[wall] * RUIN_MAX_DAMAGE)));
     } else {
       world.set(tx, ty, rubble());
     }

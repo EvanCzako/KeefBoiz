@@ -1,5 +1,5 @@
 import { createRng, type Rng } from '../sim/rng';
-import { MAX_HP, Tile, TILE_SIZE, type World } from '../sim/world';
+import { isOutdoors, isWindow, MAX_HP, Tile, TILE_SIZE, type World } from '../sim/world';
 
 // Placeholder tile art, drawn in code. Everything here is cosmetic: which look
 // a tile gets depends only on its position and the map seed, never on game state
@@ -23,6 +23,8 @@ export const WALL_TILES = [
   Tile.Brick,
   Tile.Window,
   Tile.Door,
+  Tile.WoodWall,
+  Tile.WoodWindow,
 ] as const;
 type WallTile = (typeof WALL_TILES)[number];
 
@@ -41,7 +43,16 @@ export const PALETTE: Record<WallTile, Colors> = {
   [Tile.Brick]: { top: '#a3483f', light: '#c96e5f', dark: '#7d332f', face: '#6b2a2a', faceDark: '#521f22' },
   [Tile.Window]: { top: '#a3483f', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
   [Tile.Door]: { top: '#c98d3f', light: '#e6b05c', dark: '#8a5a24', face: '#a06c2c', faceDark: '#7a501f' },
+  [Tile.WoodWall]: { top: '#a68a64', light: '#cfb58c', dark: '#7a6246', face: '#6e5840', faceDark: '#524130' },
+  [Tile.WoodWindow]: { top: '#a68a64', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
 };
+
+/** The colors of the wall that a tile is part of. For windows, that's the wall around the glass. */
+function wallColors(tile: WallTile): Colors {
+  if (tile === Tile.Window) return PALETTE[Tile.Brick];
+  if (tile === Tile.WoodWindow) return PALETTE[Tile.WoodWall];
+  return PALETTE[tile];
+}
 
 /** Looks for each material. Repeats make a look more common. */
 const STYLES = {
@@ -49,8 +60,10 @@ const STYLES = {
   [Tile.Stone]: ['plain', 'plain', 'strata', 'moss'],
   [Tile.Bedrock]: ['plain', 'crystal'],
   [Tile.Brick]: ['brick', 'brick', 'worn'],
+  [Tile.WoodWall]: ['planks', 'planks', 'weathered'],
   // Picked by which way the wall runs, not at random: see runsNorthSouth().
   [Tile.Window]: ['window', 'sideWindow'],
+  [Tile.WoodWindow]: ['window', 'sideWindow'],
   [Tile.Door]: ['door', 'sideDoor'],
 } as const satisfies Record<WallTile, readonly string[]>;
 type Style = (typeof STYLES)[WallTile][number];
@@ -72,7 +85,9 @@ const FIRST_PIER = DOOR_OPEN_FRAME + 4; // two directions, with and without shad
 const FIRST_WATER = FIRST_PIER + SIDES; // which sides have water beside them
 const WATER_VARIANTS = 4;
 export const WATER_PHASES = 4; // steps in the ripple animation
-const FIRST_WALL = FIRST_WATER + WATER_VARIANTS * WATER_PHASES * SIDES;
+const FIRST_GRASS = FIRST_WATER + WATER_VARIANTS * WATER_PHASES * SIDES; // which sides have bare ground beside them
+const GRASS_VARIANTS = 8;
+const FIRST_WALL = FIRST_GRASS + GRASS_VARIANTS * 2 * SIDES; // x2: with and without shadow
 const FRAMES_PER_LOOK = DAMAGE_STAGES * SIDES;
 
 const firstFrame = {} as Record<WallTile, number>;
@@ -93,6 +108,10 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
   const random = hash(tx, ty, seed);
   const shadow = world.isSolid(tx, ty - 1) ? 1 : 0;
   if (tile === Tile.Floor) return (random % FLOOR_VARIANTS) * 2 + shadow;
+  if (tile === Tile.Grass) {
+    const bare = sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Floor);
+    return FIRST_GRASS + ((random % GRASS_VARIANTS) * 2 + shadow) * SIDES + bare;
+  }
   if (tile === Tile.WoodFloor) return FIRST_WOOD + (random % WOOD_VARIANTS) * 2 + shadow;
   if (tile === Tile.Pier) return FIRST_PIER + sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Water);
   if (tile === Tile.Water) {
@@ -104,7 +123,7 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
   const side = runsNorthSouth(world, tx, ty) ? 1 : 0;
   if (tile === Tile.DoorOpen) return DOOR_OPEN_FRAME + side * 2 + shadow;
 
-  const directional = tile === Tile.Window || tile === Tile.Door;
+  const directional = isWindow(tile) || tile === Tile.Door;
   const style = directional ? side : patch(tx, ty, seed + tile) % STYLES[tile].length;
   const look = style * DETAILS + (random % DETAILS);
   const health = MAX_HP[tile] === 0 ? 1 : world.getHp(tx, ty) / MAX_HP[tile];
@@ -124,11 +143,11 @@ function sidesWhere(tx: number, ty: number, test: (tx: number, ty: number) => bo
 }
 
 /**
- * Whether a door or window is in a building's left or right wall. Those have cave
- * floor beside them. Broken walls leave wood floor, so this holds up under damage.
+ * Whether a door or window is in a building's left or right wall. Those have open
+ * ground beside them. Broken walls leave wood floor, so this holds up under damage.
  */
 function runsNorthSouth(world: World, tx: number, ty: number): boolean {
-  return world.get(tx - 1, ty) === Tile.Floor || world.get(tx + 1, ty) === Tile.Floor;
+  return isOutdoors(world.get(tx - 1, ty)) || isOutdoors(world.get(tx + 1, ty));
 }
 
 /** Scrambles a position into an unsigned 32-bit number. */
@@ -190,6 +209,9 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
 
   for (let sides = 0; sides < SIDES; sides++) {
     drawPier(at(FIRST_PIER + sides), sides);
+    for (let i = 0; i < GRASS_VARIANTS * 2; i++) {
+      drawGrass(at(FIRST_GRASS + i * SIDES + sides), i >> 1, i % 2 === 1, sides);
+    }
     for (let i = 0; i < WATER_VARIANTS * WATER_PHASES; i++) {
       const variant = Math.floor(i / WATER_PHASES);
       drawWater(at(FIRST_WATER + i * SIDES + sides), variant, i % WATER_PHASES, sides);
@@ -233,6 +255,49 @@ function drawFloor(fill: Fill, variant: number, shadow: boolean): void {
     drawCrack(fill, rng, '#18131f', 9);
   }
   if (shadow) fill(FLOOR_SHADOW, 0, 0, S, 3);
+}
+
+/** `bare` is the sides with cave floor beside them, where the grass gets ragged. */
+function drawGrass(fill: Fill, variant: number, shadow: boolean, bare: number): void {
+  const rng = createRng(variant + 120);
+  fill('#2b4230', 0, 0, S, S);
+  for (let i = 0; i < 4; i++) fill('#27392c', int(rng, 13), int(rng, 14), 3 + int(rng, 4), 2);
+  // Tufts: a few blades, taller in the middle
+  for (let i = 0; i < 5; i++) {
+    const x = 1 + int(rng, 12);
+    const y = 3 + int(rng, 11);
+    fill('#3b5a3c', x, y, 1, 2);
+    fill('#4a6e45', x + 1, y - 1, 1, 3);
+    fill('#3b5a3c', x + 2, y, 1, 2);
+  }
+  if (variant < 2) {
+    // Flowers
+    for (let i = 0; i < 3; i++) {
+      const x = 2 + int(rng, 11);
+      const y = 2 + int(rng, 11);
+      fill('#4a6e45', x, y + 1, 1, 2);
+      fill(variant === 0 ? '#e6d36a' : '#c9b6e8', x, y);
+    }
+  }
+  if (shadow) fill('#1c2c22', 0, 0, S, 3);
+
+  // Bite unevenly into each bare side, with a few loose blades beyond the edge.
+  for (const [side, across] of [[N, true], [SOUTH, true], [W, false], [E, false]] as const) {
+    if (!(bare & side)) continue;
+    const far = side === SOUTH || side === E;
+    let depth = 1 + int(rng, 3);
+    for (let i = 0; i < S; i++) {
+      if (rng() < 0.5) depth = Math.max(1, Math.min(4, depth + (rng() < 0.5 ? -1 : 1)));
+      const put = (color: string, from: number, length: number) => {
+        const start = far ? S - from - length : from;
+        if (across) fill(color, i, start, 1, length);
+        else fill(color, start, i, length, 1);
+      };
+      put(FLOOR, 0, depth);
+      put('#22332a', depth, 1);
+      if (rng() < 0.12) put('#2f4a33', int(rng, depth), 1);
+    }
+  }
 }
 
 function drawWoodFloor(fill: Fill, variant: number, shadow: boolean): void {
@@ -336,16 +401,17 @@ function drawWall(fill: Fill, tile: WallTile, style: Style, seed: number, stage:
   const topHeight = open & SOUTH ? S - FACE_HEIGHT : S;
 
   fill(colors.top, 0, 0, S, S);
-  drawStyle(fill, style, colors, createRng(seed), topHeight);
+  drawStyle(fill, style, colors, wallColors(tile), createRng(seed), topHeight);
   if (open & SOUTH) drawFace(fill, tile, style, colors, createRng(seed + 1), topHeight);
 
   const crackRng = createRng(seed + 2);
   for (let i = 0; i < stage * 3; i++) drawCrack(fill, crackRng, '#17121c', 7);
 
-  drawEdges(fill, tile, colors, createRng(seed + 3), open, topHeight);
+  drawEdges(fill, tile, createRng(seed + 3), open, topHeight);
 }
 
-function drawStyle(fill: Fill, style: Style, colors: Colors, rng: Rng, height: number): void {
+/** `wall` differs from `colors` only for windows: see wallColors(). */
+function drawStyle(fill: Fill, style: Style, colors: Colors, wall: Colors, rng: Rng, height: number): void {
   switch (style) {
     case 'plain':
       speckle(fill, rng, colors.dark, 9);
@@ -411,15 +477,36 @@ function drawStyle(fill: Fill, style: Style, colors: Colors, rng: Rng, height: n
         speckle(fill, rng, colors.light, 5);
       }
       break;
+    case 'planks':
+    case 'weathered':
+      for (let y = 0; y < S; y += 4) {
+        if (rng() < 0.5) fill(rng() < 0.5 ? '#b3976f' : '#987d59', 0, y, S, 3);
+        fill(colors.dark, 0, y + 3, S, 1);
+        fill('#8f7552', int(rng, 11), y + 1, 3 + int(rng, 3), 1); // grain
+        if (rng() < 0.4) {
+          const joint = 3 + int(rng, 10);
+          fill(colors.dark, joint, y, 1, 3);
+          fill('#5a4733', joint - 2, y + 1); // a nail either side
+          fill('#5a4733', joint + 2, y + 1);
+        }
+      }
+      if (style === 'weathered') {
+        for (let i = 0; i < 3; i++) fill('#8d8574', int(rng, 12), int(rng, 4) * 4, 3 + int(rng, 4), 2);
+        const x = 3 + int(rng, 9);
+        const y = int(rng, 4) * 4;
+        fill(colors.dark, x, y, 3, 3); // a knot
+        fill('#5a4733', x + 1, y + 1);
+      }
+      break;
     case 'window': // a thin frame where the glass meets the wall at either end
       drawGlass(fill, colors, 1, 0, S - 2, height);
-      fill(PALETTE[Tile.Brick].dark, 0, 0, 1, height);
-      fill(PALETTE[Tile.Brick].dark, S - 1, 0, 1, height);
+      fill(wall.dark, 0, 0, 1, height);
+      fill(wall.dark, S - 1, 0, 1, height);
       break;
     case 'sideWindow':
       drawGlass(fill, colors, 0, 1, S, height - 2);
-      fill(PALETTE[Tile.Brick].dark, 0, 0, S, 1);
-      fill(PALETTE[Tile.Brick].dark, 0, height - 1, S, 1);
+      fill(wall.dark, 0, 0, S, 1);
+      fill(wall.dark, 0, height - 1, S, 1);
       break;
     case 'door': // from above: a frame at either end, and grain running along the wall
       fill(colors.dark, 0, 4, S, 1);
@@ -450,8 +537,8 @@ function drawGlass(fill: Fill, colors: Colors, x: number, y: number, width: numb
 }
 
 function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng: Rng, y: number): void {
-  if (tile === Tile.Window) {
-    fill(PALETTE[Tile.Brick].face, 0, y, S, FACE_HEIGHT);
+  if (isWindow(tile)) {
+    fill(wallColors(tile).face, 0, y, S, FACE_HEIGHT);
     if (style === 'sideWindow') return; // the glass faces sideways
     fill(colors.face, 1, y, S - 2, FACE_HEIGHT);
     fill(colors.light, 4, y + 1, 1, 2);
@@ -464,6 +551,10 @@ function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng:
     fill(colors.faceDark, 0, y + 3, S, 1);
     fill(colors.faceDark, 4, y, 1, 3);
     fill(colors.faceDark, 12, y + 3, 1, 3);
+  } else if (tile === Tile.WoodWall) {
+    fill(colors.faceDark, 0, y + 2, S, 1);
+    fill(colors.faceDark, 0, y + 5, S, 1);
+    fill(colors.faceDark, 2 + int(rng, 12), y + 3, 1, 2);
   } else if (tile === Tile.Door) {
     if (style === 'door') {
       for (const x of [5, 10]) fill(colors.faceDark, x, y, 1, FACE_HEIGHT);
@@ -478,10 +569,9 @@ function drawFace(fill: Fill, tile: WallTile, style: Style, colors: Colors, rng:
 }
 
 /** Outlines open sides, lit from the top left. Natural walls get a ragged silhouette. */
-function drawEdges(fill: Fill, tile: WallTile, colors: Colors, rng: Rng, open: number, topHeight: number): void {
+function drawEdges(fill: Fill, tile: WallTile, rng: Rng, open: number, topHeight: number): void {
   const natural = tile === Tile.Dirt || tile === Tile.Stone || tile === Tile.Bedrock;
-  const lit = tile === Tile.Window ? PALETTE[Tile.Brick].light : colors.light;
-  const unlit = tile === Tile.Window ? PALETTE[Tile.Brick].dark : colors.dark;
+  const { light: lit, dark: unlit } = wallColors(tile);
 
   /** How far the edge is worn back at each pixel along it: 0 or 1, in short runs. */
   const wear = (): number[] => {

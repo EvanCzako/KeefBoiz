@@ -3,8 +3,8 @@ import { generateMap } from '../src/sim/generate';
 import { NPC_MAX_HP } from '../src/sim/npcs';
 import { PROP_TYPES } from '../src/sim/props';
 import { Simulation, type PlayerInput, type SimEvent } from '../src/sim/simulation';
-import { WEAPON_ORDER } from '../src/sim/weapons';
-import { Tile, TILE_SIZE, World } from '../src/sim/world';
+import { BLAST, WEAPON_ORDER } from '../src/sim/weapons';
+import { isOutdoors, Tile, TILE_SIZE, World } from '../src/sim/world';
 
 const SEEDS = Array.from({ length: 100 }, (_, i) => i * 7919);
 const idle: PlayerInput = { moveX: 0, moveY: 0, aim: 0, fire: false, interact: false, switchWeapon: false };
@@ -62,6 +62,8 @@ describe('buildings', () => {
   it('are 5x5 to 8x8, fully walled, with exactly one door and sometimes windows', () => {
     let windowed = 0;
     let windowless = 0;
+    let brick = 0;
+    let wooden = 0;
     for (const seed of SEEDS) {
       const { world, layout } = generateMap(seed);
       const { buildings } = layout;
@@ -71,7 +73,12 @@ describe('buildings', () => {
           expect(size).toBeGreaterThanOrEqual(5);
           expect(size).toBeLessThanOrEqual(8);
         }
-        const count = { [Tile.Brick]: 0, [Tile.Window]: 0, [Tile.Door]: 0 } as Record<number, number>;
+        // Corners are always plain wall, so they show what the house is made of.
+        const isWood = world.get(x, y) === Tile.WoodWall;
+        const [wallTile, windowTile] = isWood ? [Tile.WoodWall, Tile.WoodWindow] : [Tile.Brick, Tile.Window];
+        if (isWood) wooden++;
+        else brick++;
+        const count = { [wallTile]: 0, [windowTile]: 0, [Tile.Door]: 0 } as Record<number, number>;
         for (let ty = y; ty < y + height; ty++) {
           for (let tx = x; tx < x + width; tx++) {
             const wall = tx === x || ty === y || tx === x + width - 1 || ty === y + height - 1;
@@ -80,13 +87,15 @@ describe('buildings', () => {
           }
         }
         expect(count[Tile.Door]).toBe(1);
-        expect(count[Tile.Brick] + count[Tile.Window] + 1).toBe(2 * (width + height) - 4);
-        if (count[Tile.Window] > 0) windowed++;
+        expect(count[wallTile] + count[windowTile] + 1).toBe(2 * (width + height) - 4);
+        if (count[windowTile] > 0) windowed++;
         else windowless++;
       }
     }
     expect(windowed).toBeGreaterThan(windowless);
     expect(windowless).toBeGreaterThan(0);
+    expect(wooden).toBeGreaterThan(brick / 2);
+    expect(brick).toBeGreaterThan(wooden / 2);
   });
 });
 
@@ -199,7 +208,11 @@ describe('props', () => {
     for (const seed of SEEDS) {
       const { world } = generateMap(seed);
       const props = [...world.props];
-      for (const { tx, ty } of props) expect(world.get(tx, ty)).toBe(Tile.Floor);
+      for (const { kind, tx, ty } of props) {
+        const indoors = ['table', 'chair', 'floorLamp'].includes(kind);
+        if (indoors) expect(world.get(tx, ty)).toBe(Tile.WoodFloor);
+        else expect(isOutdoors(world.get(tx, ty))).toBe(true);
+      }
       const lamps = props.filter((p) => p.kind === 'lamp');
       expect(lamps.some((l) => l.flickers), `seed ${seed}`).toBe(true);
       expect(lamps.some((l) => !l.flickers), `seed ${seed}`).toBe(true);
@@ -242,12 +255,150 @@ describe('props', () => {
   });
 });
 
+describe('plants', () => {
+  it('grow far more thickly on grass than on bare ground', () => {
+    const tiles = { grass: 0, bare: 0 };
+    const trees = { grass: 0, bare: 0 };
+    const bushes = { grass: 0, bare: 0 };
+    for (const seed of SEEDS) {
+      const { world } = generateMap(seed);
+      let grass = 0;
+      for (let y = 0; y < world.height; y++) {
+        for (let x = 0; x < world.width; x++) {
+          if (world.get(x, y) === Tile.Grass) grass++;
+          if (world.get(x, y) === Tile.Floor) tiles.bare++;
+        }
+      }
+      expect(grass, `seed ${seed}`).toBeGreaterThan(100);
+      tiles.grass += grass;
+      for (const { kind, tx, ty } of world.props) {
+        const ground = world.get(tx, ty) === Tile.Grass ? 'grass' : 'bare';
+        if (kind === 'tree') trees[ground]++;
+        if (kind === 'bush') bushes[ground]++;
+      }
+    }
+    expect(tiles.bare).toBeGreaterThan(tiles.grass);
+    expect(trees.bare).toBeGreaterThan(0);
+    expect(trees.grass / tiles.grass).toBeGreaterThan((trees.bare / tiles.bare) * 5);
+    expect(bushes.grass / tiles.grass).toBeGreaterThan((bushes.bare / tiles.bare) * 2);
+  });
+});
+
+describe('furniture', () => {
+  it('is in some houses but not all, with every table having a chair facing it', () => {
+    const steps = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+    const seen = new Set<string>();
+    let furnished = 0;
+    let empty = 0;
+    for (const seed of SEEDS) {
+      const { world, layout } = generateMap(seed);
+      const props = [...world.props];
+      for (const { x, y, width, height } of layout.buildings) {
+        const inside = props.filter((p) => p.tx > x && p.tx < x + width - 1 && p.ty > y && p.ty < y + height - 1);
+        if (inside.length > 0) furnished++;
+        else empty++;
+        for (const { kind } of inside) seen.add(kind);
+        for (const table of inside.filter((p) => p.kind === 'table')) {
+          const hasChair = inside.some((p) => {
+            const [dx, dy] = steps[p.facing];
+            return p.kind === 'chair' && p.tx + dx === table.tx && p.ty + dy === table.ty;
+          });
+          expect(hasChair, `seed ${seed}`).toBe(true);
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(['chair', 'floorLamp', 'table']);
+    expect(furnished).toBeGreaterThan(empty);
+    expect(empty).toBeGreaterThan(0);
+  });
+});
+
+describe('sitting', () => {
+  /** A player in an open room, with a chair on the tile to their right. */
+  function setUp() {
+    const sim = new Simulation(1);
+    const player = sim.addPlayer();
+    const tx = Math.floor(player.x / TILE_SIZE);
+    const ty = Math.floor(player.y / TILE_SIZE);
+    for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
+    sim.npcs = [];
+    for (let y = -4; y <= 4; y++) for (let x = -4; x <= 6; x++) sim.world.set(tx + x, ty + y, Tile.WoodFloor);
+    const chair = sim.world.addProp('chair', tx + 1, ty, { facing: 'down' });
+    const step = (input: Partial<PlayerInput> = {}) => sim.step(new Map([[player.id, { ...idle, ...input }]]));
+    const centre = { x: (tx + 1.5) * TILE_SIZE, y: (ty + 0.5) * TILE_SIZE };
+    return { sim, player, chair, step, centre, tx, ty };
+  }
+
+  it('puts them in the chair, and E puts them back where they were', () => {
+    const { player, step, centre } = setUp();
+    const { x, y } = player;
+    step({ interact: true });
+    expect(player).toMatchObject(centre);
+    step();
+    expect(player).toMatchObject(centre);
+    step({ interact: true });
+    expect(player).toMatchObject({ x, y, seat: null });
+  });
+
+  it('ends on moving, but only once the keys they walked up with are released', () => {
+    const { player, step, centre } = setUp();
+    step({ interact: true, moveX: 1 });
+    for (let i = 0; i < 10; i++) step({ moveX: 1 });
+    expect(player).toMatchObject(centre);
+    step();
+    for (let i = 0; i < 10; i++) step({ moveX: 1 });
+    expect(player.seat).toBeNull();
+    expect(player.x).toBeGreaterThan(centre.x + 11);
+  });
+
+  it('never leaves them inside a wall', () => {
+    const { sim, player, step, tx, ty } = setUp();
+    step({ interact: true });
+    step();
+    // Everything but the tile below the chair is blocked, including where they came from.
+    for (const [dx, dy] of [[0, 0], [0, -1], [1, -1], [2, -1], [2, 0], [0, 1], [2, 1]]) {
+      sim.world.set(tx + dx, ty + dy, Tile.Bedrock);
+    }
+    step({ moveX: 1 });
+    expect([Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)]).toEqual([tx + 1, ty + 1]);
+  });
+
+  it('is for one person per chair, and ends if the chair breaks', () => {
+    const { sim, player, chair, step } = setUp();
+    const friend = sim.addPlayer();
+    step({ interact: true });
+    expect(sim.interactableInReach(friend)).toBeNull();
+    sim.world.damageProp(chair, 99);
+    step();
+    expect(player.seat).toBeNull();
+    const { x } = player;
+    step({ moveX: 1 });
+    expect(player.x).toBeGreaterThan(x);
+  });
+
+  it('lets them shoot and throw in any direction without hitting their own chair', () => {
+    for (let i = 0; i < 16; i++) {
+      const aim = (i / 16) * Math.PI * 2;
+      const { sim, player, chair, step } = setUp();
+      step({ interact: true });
+      step({ fire: true, aim });
+      for (let t = 0; t < 10; t++) step();
+      expect(chair.hp).toBe(PROP_TYPES.chair.hp);
+      player.weapon = 'fishGrenade';
+      step({ fire: true, aim });
+      for (let t = 0; t < 10; t++) step();
+      const [fish] = sim.grenades;
+      expect(Math.hypot(fish.x - player.x, fish.y - player.y)).toBeGreaterThan(20);
+    }
+  });
+});
+
 describe('lamps', () => {
-  it('can be switched off and on by someone beside them', () => {
+  it.each(['lamp', 'floorLamp'] as const)('can be switched off and on by someone beside them (%s)', (kind) => {
     const sim = new Simulation(1);
     const player = sim.addPlayer();
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
-    const lamp = sim.world.addProp('lamp', tx, Math.floor(player.y / TILE_SIZE));
+    const lamp = sim.world.addProp(kind, tx, Math.floor(player.y / TILE_SIZE));
     const use = () => sim.step(new Map([[player.id, { ...idle, interact: true }]]));
     expect(use()).toEqual([{ type: 'lampToggled', id: lamp.id }]);
     expect(lamp.on).toBe(false);
@@ -457,6 +608,18 @@ describe('fish grenade', () => {
 });
 
 describe('World.damage', () => {
+  it('breaks wooden walls sooner than brick, which outlasts a direct rocket hit', () => {
+    const world = new World(3, 3);
+    const hitsToBreak = (tile: Tile, amount: number) => {
+      world.set(1, 1, tile);
+      for (let hits = 1; ; hits++) if (world.damage(1, 1, amount) === 'destroyed') return hits;
+    };
+    expect(hitsToBreak(Tile.WoodWall, 1)).toBeLessThan(hitsToBreak(Tile.Brick, 1));
+    expect(hitsToBreak(Tile.WoodWall, BLAST.coreDamage)).toBe(1);
+    expect(hitsToBreak(Tile.Brick, BLAST.coreDamage)).toBe(2);
+    expect(world.get(1, 1)).toBe(Tile.WoodFloor);
+  });
+
   it('breaks dirt once its hit points run out, and never breaks bedrock', () => {
     const world = new World(3, 3);
     world.set(1, 1, Tile.Dirt);

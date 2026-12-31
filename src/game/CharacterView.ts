@@ -6,11 +6,13 @@ import {
   IDLE_POSES,
   POSE_COUNT,
   poseBob,
+  SIT_POSES,
   SPEW_POSES,
   VIEWS,
   WALK_POSES,
   type View,
 } from './characterArt';
+import type { Facing } from '../sim/props';
 import { SPEW_FROM, SPEW_UNTIL, type Sickness } from '../sim/sickness';
 
 const IDLE_FRAME_MS = 550;
@@ -19,7 +21,6 @@ const QUEASY_TINT = 0xd2ee9a;
 /** From a character's position in the simulation to the bottom of their sprite. */
 export const FEET_OFFSET = 5;
 
-export type Facing = 'right' | 'down' | 'left' | 'up';
 const FACINGS: Record<Facing, { view: View; angle: number }> = {
   right: { view: 'side', angle: 0 },
   down: { view: 'down', angle: Math.PI / 2 },
@@ -37,6 +38,8 @@ interface Motion {
   facing: number; // radians
   velocity: { x: number; y: number }; // only the direction matters; zero is standing still
   sickness: Sickness;
+  /** Which way their chair faces, if they're sitting. They face the same way, wherever they aim. */
+  seatFacing?: Facing;
   walkFrameMs: number;
   deltaMs: number;
   depthAt: (feetY: number) => number;
@@ -74,8 +77,10 @@ export class CharacterView {
     else if (this.body.isCropped) this.body.setCrop();
   }
 
-  protected animate({ x, y, facing, velocity, sickness, walkFrameMs, deltaMs, depthAt }: Motion): void {
-    if (angleBetween(facing, FACINGS[this.facing].angle) > TURN_THRESHOLD) {
+  protected animate({ x, y, facing, velocity, sickness, seatFacing, walkFrameMs, deltaMs, depthAt }: Motion): void {
+    if (seatFacing) {
+      this.facing = seatFacing;
+    } else if (angleBetween(facing, FACINGS[this.facing].angle) > TURN_THRESHOLD) {
       this.facing = (Object.keys(FACINGS) as Facing[]).reduce((best, candidate) =>
         angleBetween(facing, FACINGS[candidate].angle) < angleBetween(facing, FACINGS[best].angle)
           ? candidate
@@ -84,15 +89,15 @@ export class CharacterView {
     }
     const { view, angle } = FACINGS[this.facing];
 
-    const moving = velocity.x !== 0 || velocity.y !== 0;
+    const moving = !seatFacing && (velocity.x !== 0 || velocity.y !== 0);
     if (moving !== this.wasMoving) this.animationTime = 0;
     this.wasMoving = moving;
     this.animationTime += deltaMs;
-    const poses = moving ? WALK_POSES : IDLE_POSES;
+    const poses = seatFacing ? SIT_POSES : moving ? WALK_POSES : IDLE_POSES;
     let step = Math.floor(this.animationTime / (moving ? walkFrameMs : IDLE_FRAME_MS)) % poses.length;
     // Play the walk in reverse when backing away from the direction faced.
     const forward = velocity.x * Math.cos(angle) + velocity.y * Math.sin(angle);
-    if (forward < -0.01) step = poses.length - 1 - step;
+    if (moving && forward < -0.01) step = poses.length - 1 - step;
     const pose = retchingPose(sickness) ?? poses[step];
     this.bob = poseBob(pose);
     this.setQueasy(sickness.nauseaTicks > 0);

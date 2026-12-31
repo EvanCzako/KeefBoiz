@@ -14,7 +14,7 @@ it('only uses frames that exist, and varies the look of each material', () => {
       frames.set(tile, (frames.get(tile) ?? new Set()).add(frame));
     }
   }
-  for (const tile of [Tile.Floor, Tile.Dirt, Tile.Stone, Tile.Bedrock, Tile.Brick]) {
+  for (const tile of [Tile.Floor, Tile.Dirt, Tile.Stone, Tile.Bedrock, Tile.Brick, Tile.WoodWall, Tile.Grass]) {
     expect(frames.get(tile)!.size).toBeGreaterThan(5);
   }
 });
@@ -28,7 +28,7 @@ it('changes a wall when a neighbour is destroyed', () => {
 });
 
 it('keeps side doors and windows sideways after the walls around them are destroyed', () => {
-  for (const tile of [Tile.Door, Tile.Window]) {
+  for (const tile of [Tile.Door, Tile.Window, Tile.WoodWindow]) {
     // Cave floor to the west, building interior to the east.
     const side = new World(3, 3);
     // Cave floor to the south, building interior to the north.
@@ -43,5 +43,9 @@ it('keeps side doors and windows sideways after the walls around them are destro
     front.set(1, 1, tile);
     // All four sides are open in both, so only the direction can differ.
     expect(tileFrame(side, 1, 1, 1)).not.toBe(tileFrame(front, 1, 1, 1));
+    // It's the same with grass outside.
+    const onGrass = new World(3, 3);
+    for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) onGrass.set(x, y, x === 0 ? Tile.Grass : side.get(x, y));
+    expect(tileFrame(onGrass, 1, 1, 1)).toBe(tileFrame(side, 1, 1, 1));
   }
 });

@@ -1,3 +1,5 @@
+import { furnishHouses } from './furniture';
+import { growPlants } from './plants';
 import { digClearings, placeStructures, type Layout } from './layout';
 import { placeProps } from './props';
 import { createRng, type Rng } from './rng';
@@ -51,6 +53,8 @@ export function generateMap(seed: number, width = 96, height = 96): GeneratedMap
   const spawn = carveSpawn(world, cave);
   const layout = placeStructures(world, rng, spawn, clearings);
   placeProps(world, rng, spawn, layout);
+  furnishHouses(world, rng, layout);
+  growPlants(world, rng, spawn, layout);
   return { world, spawn, layout };
 }
 

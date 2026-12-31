@@ -47,7 +47,7 @@ export class HostSession implements Session {
 
   /** Brings a guest in next to the host. */
   addGuest(link: Link): void {
-    const player = this.sim.addPlayer(this.me);
+    const player = this.sim.addPlayer(this.sim.standingSpot(this.me));
     const guest: Guest = { link, player, input: { ...IDLE, aim: 0 }, inputAge: 0 };
     this.guest = guest;
     link.onMessage = (message) => {

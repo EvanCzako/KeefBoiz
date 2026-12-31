@@ -10,10 +10,10 @@ import {
   type Npc,
 } from './npcs';
 import { createRng, type Rng } from './rng';
-import { PROP_TYPES, type Prop, type PropKind } from './props';
+import { isLamp, PROP_TYPES, type Prop, type PropKind } from './props';
 import { healthy, stepSickness, type Sickness } from './sickness';
 import { BLAST, GAS, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
-import { Tile, TILE_SIZE, type World } from './world';
+import { isWindow, Tile, TILE_SIZE, type World } from './world';
 
 // The game rules. Nothing in src/sim may import Phaser or touch the DOM: that
 // is what lets a co-op host (or a server, or a test) run the same code.
@@ -25,6 +25,8 @@ const PLAYER_SPEED = 110; // px/s
 const BODY_HALF = 5; // half the collision box of players and npcs, px
 const MUZZLE_DISTANCE = 8;
 const REACH = 24; // from the player's centre to the middle of the thing they're using, px
+const STEP_ASIDE = 11; // from the middle of a chair to just clear of it, px
+const SEATED_THROW_DISTANCE = 7.5; // far enough to clear their own chair, but not reach a wall, px
 const WADING_SPEED = 0.45; // as a fraction of walking speed
 const RETCHING_SPEED = 0.3; // how fast players can still shuffle along, as a fraction
 const QUEASY_NPC_SPEED = 0.6;
@@ -52,6 +54,19 @@ export interface Player {
   weapon: WeaponKind;
   cooldown: number;
   sickness: Sickness;
+  seat: Seat | null;
+}
+
+/** Where a player is sitting. Their position is the middle of the chair. */
+export interface Seat {
+  propId: number;
+  tx: number;
+  ty: number;
+  /** Where they were before sitting down. */
+  fromX: number;
+  fromY: number;
+  /** Whether they've let go of the movement keys since. Until then, moving doesn't get them up. */
+  settled: boolean;
 }
 
 /** Anything fired from a weapon, rockets included. */
@@ -106,7 +121,7 @@ export type SimEvent =
   | { type: 'doorToggled'; tx: number; ty: number };
 
 /** Something a player can use with the interact key. */
-export type Interactable = { type: 'door'; tx: number; ty: number } | { type: 'lamp'; prop: Prop };
+export type Interactable = { type: 'door'; tx: number; ty: number } | { type: 'lamp' | 'chair'; prop: Prop };
 
 interface Box {
   left: number;
@@ -141,7 +156,16 @@ export class Simulation {
 
   /** Players start at the spawn, unless told to start somewhere else. */
   addPlayer({ x, y } = this.spawn): Player {
-    const player: Player = { id: this.nextId++, x, y, aim: 0, weapon: WEAPON_ORDER[0], cooldown: 0, sickness: healthy() };
+    const player: Player = {
+      id: this.nextId++,
+      x,
+      y,
+      aim: 0,
+      weapon: WEAPON_ORDER[0],
+      cooldown: 0,
+      sickness: healthy(),
+      seat: null,
+    };
     this.players.push(player);
     return player;
   }
@@ -165,15 +189,24 @@ export class Simulation {
 
   private stepPlayer(player: Player, input: PlayerInput | undefined, events: SimEvent[]): void {
     if (player.cooldown > 0) player.cooldown--;
+    if (player.seat && !this.chairOf(player.seat)) player.seat = null; // it broke under them
     if (!input) return;
+
+    const moving = input.moveX !== 0 || input.moveY !== 0;
+    const { seat } = player;
+    if (seat) {
+      if (!moving) seat.settled = true;
+      if (input.interact || (moving && seat.settled)) this.standUp(player, input.moveX, input.moveY);
+    } else if (input.interact) {
+      this.interact(player, events);
+    }
 
     // Normalise so that diagonals aren't faster.
     const retching = player.sickness.retchTicks > 0;
     const wading = this.isWading(player.x, player.y);
     const speed = PLAYER_SPEED * (retching ? RETCHING_SPEED : 1) * (wading ? WADING_SPEED : 1);
     const scale = (speed * DT) / Math.max(1, Math.hypot(input.moveX, input.moveY));
-    this.moveBody(player, input.moveX * scale, input.moveY * scale, true);
-    if (input.interact) this.interact(player, events);
+    if (!player.seat) this.moveBody(player, input.moveX * scale, input.moveY * scale, true);
     if (input.switchWeapon) {
       player.weapon = WEAPON_ORDER[(WEAPON_ORDER.indexOf(player.weapon) + 1) % WEAPON_ORDER.length];
     }
@@ -185,8 +218,10 @@ export class Simulation {
       const dx = Math.cos(input.aim);
       const dy = Math.sin(input.aim);
       if (weapon.thrown) {
-        // From the player's own position, which is never inside a wall.
-        const { x, y } = player;
+        // From the player's own position, which is never inside a wall, though it can be inside a chair.
+        const reach = player.seat ? SEATED_THROW_DISTANCE : 0;
+        const x = player.x + dx * reach;
+        const y = player.y + dy * reach;
         const speed = weapon.speed * DT;
         this.grenades.push({ id: this.nextId++, x, y, vx: dx * speed, vy: dy * speed, ticksLeft: weapon.lifeTicks });
         events.push({ type: 'shot', weapon: player.weapon, playerId: player.id, x, y, angle: input.aim });
@@ -238,7 +273,7 @@ export class Simulation {
       const tx = toTile(x);
       const ty = toTile(y);
       // Fish go straight through glass.
-      if (this.world.get(tx, ty) === Tile.Window) this.damageTile(tx, ty, 99, events);
+      if (isWindow(this.world.get(tx, ty))) this.damageTile(tx, ty, 99, events);
       const prop = this.propTouching({ x, y });
       return this.world.isSolid(tx, ty) || (prop !== undefined && PROP_TYPES[prop.kind].solid);
     };
@@ -297,8 +332,9 @@ export class Simulation {
     }
   }
 
-  /** The nearest thing this player could use, if any is in reach. */
+  /** The nearest thing this player could use, if any is in reach. Someone sitting has to get up first. */
   interactableInReach(player: Player): Interactable | null {
+    if (player.seat) return null;
     let nearest: Interactable | null = null;
     let nearestDistance = REACH;
     const reachTiles = Math.ceil(REACH / TILE_SIZE);
@@ -312,8 +348,10 @@ export class Simulation {
         const prop = this.world.propAt(tx, ty);
         if ((tile === Tile.Door || tile === Tile.DoorOpen) && !this.isDoorBlocked(tx, ty)) {
           nearest = { type: 'door', tx, ty };
-        } else if (prop?.kind === 'lamp') {
+        } else if (prop && isLamp(prop.kind)) {
           nearest = { type: 'lamp', prop };
+        } else if (prop?.kind === 'chair' && !this.players.some((p) => p.seat?.propId === prop.id)) {
+          nearest = { type: 'chair', prop };
         } else {
           continue;
         }
@@ -337,7 +375,37 @@ export class Simulation {
     } else if (target?.type === 'lamp') {
       target.prop.on = !target.prop.on;
       events.push({ type: 'lampToggled', id: target.prop.id });
+    } else if (target?.type === 'chair') {
+      const { id, tx, ty } = target.prop;
+      player.seat = { propId: id, tx, ty, fromX: player.x, fromY: player.y, settled: false };
+      player.x = (tx + 0.5) * TILE_SIZE;
+      player.y = (ty + 0.5) * TILE_SIZE;
     }
+  }
+
+  /** The chair someone is in, unless it's been destroyed. */
+  chairOf({ propId, tx, ty }: Seat): Prop | undefined {
+    const prop = this.world.propAt(tx, ty);
+    return prop?.id === propId ? prop : undefined;
+  }
+
+  private standUp(player: Player, moveX: number, moveY: number): void {
+    Object.assign(player, this.standingSpot(player, moveX, moveY));
+    player.seat = null;
+  }
+
+  /**
+   * Somewhere clear for a player to be on their feet: where they are, or if they're
+   * sitting, beside the chair. Tries the way they're pushing, then where they came from.
+   */
+  standingSpot({ x, y, seat }: Player, moveX = 0, moveY = 0): { x: number; y: number } {
+    if (!seat) return { x, y };
+    const beside = (dx: number, dy: number) => ({ x: x + dx * STEP_ASIDE, y: y + dy * STEP_ASIDE });
+    const from = { x: seat.fromX, y: seat.fromY };
+    const spots = [from, beside(0, 1), beside(0, -1), beside(1, 0), beside(-1, 0)];
+    if (moveX !== 0 || moveY !== 0) spots.unshift(beside(Math.sign(moveX), Math.sign(moveY)));
+    // A door might have closed on where they came from, but then it's still the best guess.
+    return spots.find((spot) => this.obstaclesAt(spot.x, spot.y, true).length === 0) ?? from;
   }
 
   /** Every impassable tile and prop that a player or npc at this position would overlap. */

@@ -3,7 +3,20 @@ import { randomInt, type Rng } from './rng';
 import type { Point, Rect } from './structures';
 import { Tile, type World } from './world';
 
-export type PropKind = 'trashCan' | 'lamp' | 'bush' | 'crate' | 'well' | 'campfire';
+export type PropKind =
+  | 'trashCan'
+  | 'lamp'
+  | 'bush'
+  | 'crate'
+  | 'well'
+  | 'campfire'
+  | 'table'
+  | 'chair'
+  | 'floorLamp'
+  | 'tree'
+  | 'deadTree';
+
+export type Facing = 'up' | 'down' | 'left' | 'right';
 
 /** A free-standing object, centred on a floor tile. */
 export interface Prop {
@@ -14,6 +27,7 @@ export interface Prop {
   hp: number;
   flickers: boolean; // lamps only
   on: boolean; // lamps only
+  facing: Facing; // chairs only
 }
 
 interface PropType {
@@ -32,7 +46,16 @@ export const PROP_TYPES: Record<PropKind, PropType> = {
   crate: { hp: 2, halfWidth: 6, halfHeight: 5, solid: true },
   well: { hp: 10, halfWidth: 7, halfHeight: 6, solid: true },
   campfire: { hp: 3, halfWidth: 5, halfHeight: 4, solid: true },
+  table: { hp: 3, halfWidth: 7, halfHeight: 5, solid: true },
+  chair: { hp: 2, halfWidth: 5, halfHeight: 4, solid: true },
+  floorLamp: { hp: 2, halfWidth: 3, halfHeight: 3, solid: true },
+  // Only the trunk
+  tree: { hp: 6, halfWidth: 4, halfHeight: 3, solid: true },
+  deadTree: { hp: 4, halfWidth: 4, halfHeight: 3, solid: true },
 };
+
+/** Whether this is something that can be switched on and off. */
+export const isLamp = (kind: PropKind) => kind === 'lamp' || kind === 'floorLamp';
 
 const LAMP_SPACING = 6; // tiles
 const FLICKER_EVERY = 3; // one lamp in this many flickers
@@ -64,7 +87,7 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
       lamps.push({ tx, ty });
     }
     const flickers = kind === 'lamp' && lamps.length % FLICKER_EVERY === 1;
-    world.addProp(kind, tx, ty, flickers);
+    world.addProp(kind, tx, ty, { flickers });
     return true;
   };
 
@@ -130,7 +153,7 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
   }
 }
 
-function isBesideDoor(world: World, tx: number, ty: number): boolean {
+export function isBesideDoor(world: World, tx: number, ty: number): boolean {
   return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => world.get(tx + dx, ty + dy) === Tile.Door);
 }
 
@@ -138,7 +161,7 @@ function isBesideDoor(world: World, tx: number, ty: number): boolean {
  * Whether filling this tile could cut one side of it off from another. It can't if
  * the walkable tiles next to it all join up within the eight tiles around it.
  */
-function wouldBlockPath(world: World, tx: number, ty: number): boolean {
+export function wouldBlockPath(world: World, tx: number, ty: number): boolean {
   // Clockwise from the top left, so that odd entries share an edge with the tile.
   const ring = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([dx, dy]) => {
     const prop = world.propAt(tx + dx, ty + dy);

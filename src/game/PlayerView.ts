@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
+import { PROP_TYPES, type Facing } from '../sim/props';
 import type { Player } from '../sim/simulation';
-import { CharacterView, FEET_OFFSET, type Facing } from './CharacterView';
+import { CharacterView, FEET_OFFSET } from './CharacterView';
 import { playerSheet, RIPPLE_FRAMES } from './textures';
 import { HELD_WEAPONS } from './weaponArt';
 
@@ -10,6 +11,9 @@ const WATER_DEPTH = 3; // px of leg under water
 const JUMP_IN_MS = 280;
 const JUMP_OUT_MS = 220; // quicker, since they're back to full speed
 const JUMP_HEIGHT = 6;
+const SEAT_RAISE = 3; // how far sitting lifts their feet off the ground, px
+const SIT_MS = 160; // to get into or out of a chair
+const SIT_HOP = 4;
 const RIPPLE_FRAME_MS = 260;
 const WAKE_MS = 240; // between splashes while wading along
 
@@ -38,6 +42,9 @@ export class PlayerView extends CharacterView {
   private submerged = 0; // 0 on land to 1 standing in water
   private wakeMs = 0;
   private previous: { x: number; y: number };
+  private wasSeated = false;
+  /** Where they were drawn when they last sat down or got up, and how long ago that was. */
+  private hop = { x: 0, y: 0, ms: SIT_MS };
 
   constructor(
     scene: Phaser.Scene,
@@ -56,34 +63,61 @@ export class PlayerView extends CharacterView {
     this.previous = { x: this.player.x, y: this.player.y };
   }
 
+  /** `seatFacing` is the way their chair faces, if they're sitting. */
   update(
     alpha: number,
+    seatFacing: Facing | undefined,
     isWading: (x: number, y: number) => boolean,
     deltaMs: number,
     depthAt: (feetY: number) => number,
   ): void {
     const { player, previous } = this;
     const { aim, weapon, sickness } = player;
-    const x = Phaser.Math.Linear(previous.x, player.x, alpha);
-    const y = Phaser.Math.Linear(previous.y, player.y, alpha);
+    const seated = seatFacing !== undefined;
+    if (seated !== this.wasSeated) {
+      this.wasSeated = seated;
+      this.hop = { x: previous.x, y: previous.y, ms: 0 };
+    }
+    // Sitting and standing are instant in the simulation, so smooth them over here.
+    this.hop.ms = Math.min(SIT_MS, this.hop.ms + deltaMs);
+    const hopped = this.hop.ms / SIT_MS;
+    const x = Phaser.Math.Linear(this.hop.x, Phaser.Math.Linear(previous.x, player.x, alpha), hopped);
+    const y = Phaser.Math.Linear(this.hop.y, Phaser.Math.Linear(previous.y, player.y, alpha), hopped);
     const velocity = { x: player.x - previous.x, y: player.y - previous.y };
     const wading = isWading(x, y);
-    this.animate({ x, y, facing: aim, velocity, sickness, walkFrameMs: wading ? WADE_FRAME_MS : WALK_FRAME_MS, deltaMs, depthAt });
+    this.animate({
+      x,
+      y,
+      facing: aim,
+      velocity,
+      sickness,
+      seatFacing,
+      walkFrameMs: wading ? WADE_FRAME_MS : WALK_FRAME_MS,
+      deltaMs,
+      depthAt,
+    });
 
     const moving = velocity.x !== 0 || velocity.y !== 0;
-    const sink = this.wade(x, y + FEET_OFFSET, wading, moving, deltaMs, depthAt);
+    const raise = (seated ? SEAT_RAISE : 0) + Math.round(Math.sin(hopped * Math.PI) * SIT_HOP);
+    const sink = this.wade(x, y + FEET_OFFSET, wading, moving, deltaMs, depthAt) - raise;
     this.body.y += sink;
+    // In front of the chair and any table beside it, unless the chair is turned
+    // away: then its back hides theirs.
+    const chairFeet = player.y + PROP_TYPES.chair.halfHeight;
+    const depthY = seated ? chairFeet + (seatFacing === 'up' ? -0.3 : 1.5) : y + FEET_OFFSET;
+    this.body.setDepth(depthAt(depthY));
 
     const { handY } = GRIPS[this.facing];
     let { handX, flipGun } = GRIPS[this.facing];
     const { key, width, height, hand, muzzle, bulky } = HELD_WEAPONS[weapon];
-    if (bulky && this.facing === 'down') flipGun = !flipGun; // moves it to the outside of the hand
+    if (seated) flipGun = Math.cos(aim) < 0; // they can aim any way at all, so keep it upright
+    else if (bulky && this.facing === 'down') flipGun = !flipGun; // moves it to the outside of the hand
 
     // From behind, hold the gun on whichever side it points, or the head would hide it.
     if (Math.abs(Math.cos(aim)) > 0.12) this.leftHandedUp = Math.cos(aim) < 0;
     if (this.facing === 'up' && this.leftHandedUp) {
       handX = -handX;
-      flipGun = !flipGun;
+      if (!seated) flipGun = !flipGun;
       this.body.setFlipX(true);
     }
 
@@ -96,7 +130,7 @@ export class PlayerView extends CharacterView {
       .setFlipY(flipGun)
       .setRotation(aim)
       // Facing away, the gun is on the far side of the body.
-      .setDepth(depthAt(y + FEET_OFFSET + (this.facing === 'up' ? -0.1 : 0.1)));
+      .setDepth(depthAt(depthY + (this.facing === 'up' ? -0.1 : 0.1)));
 
     const along = muzzle.x - hand.x;
     const across = (muzzle.y - hand.y) * (flipGun ? -1 : 1);

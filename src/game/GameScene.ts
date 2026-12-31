@@ -1,10 +1,11 @@
 import Phaser from 'phaser';
 import type { Session } from '../net/sessions';
 import { TICK_RATE, type Player, type PlayerInput, type SimEvent, type Simulation } from '../sim/simulation';
-import { PROP_TYPES, type Prop, type PropKind } from '../sim/props';
+import { isLamp, PROP_TYPES, type Prop, type PropKind } from '../sim/props';
 import { WEAPONS } from '../sim/weapons';
 import { Tile, TILE_SIZE } from '../sim/world';
-import { campfireTexture, LAMP_OFF, LAMP_ON, propTexture } from './propArt';
+import { rubbleTexture } from './rubbleArt';
+import { campfireTexture, lampTexture, propTexture } from './propArt';
 import { GasView } from './GasView';
 import { GrenadeView } from './GrenadeView';
 import { NpcView } from './NpcView';
@@ -19,12 +20,20 @@ const MAX_FRAME_MS = 100; // after a stall, slow down rather than run a burst of
 const SCREEN_SHAKE = 0.2; // scales every shake; 0 turns it off
 const MUZZLE_BLEND_TICKS = 8; // how long a shot takes to drift from the barrel onto its true path
 const MAX_SCORCH_MARKS = 40;
+const HIDDEN_BY_TREE_ALPHA = 0.4; // so that you can see yourself behind one
 const MAX_PUDDLES = 60;
 const PIXELS_TALL = 260; // roughly how much of the world is visible vertically
 
-const DEPTH = { scorch: 0.5, puddle: 0.6, light: 1, body: 2, bullet: 9, entity: 10, debris: 11, gas: 11.5, halo: 12, explosion: 13, prompt: 14 };
+const DEPTH = { scorch: 0.5, rubble: 0.55, puddle: 0.6, light: 1, body: 2, bullet: 9, entity: 10, debris: 11, gas: 11.5, halo: 12, explosion: 13, prompt: 14 };
 /** Things standing lower on the screen are in front. */
 const entityDepth = (feetY: number) => DEPTH.entity + feetY / 10000;
+
+/** How far lights are above a prop's feet, and how wide a pool they cast. */
+const LIGHTS: Partial<Record<PropKind, { height: number; poolScale: number }>> = {
+  lamp: { height: 33, poolScale: 1 },
+  floorLamp: { height: 20, poolScale: 0.75 },
+  campfire: { height: 8, poolScale: 1 },
+};
 
 /** What's on screen for one prop. Only lamps and campfires have lights. */
 interface PropView {
@@ -207,6 +216,7 @@ export class GameScene extends Phaser.Scene {
         break;
       case 'propDestroyed':
         this.debris.get(event.kind)?.explode(16, event.x, event.y);
+        this.leaveRubble(event.id);
         this.removeProp(event.id);
         this.shake(60, 0.0015);
         break;
@@ -225,8 +235,12 @@ export class GameScene extends Phaser.Scene {
   private drawEntities(alpha: number, delta: number): void {
     this.syncPlayers();
     const isWading = (x: number, y: number) => this.sim.isWading(x, y);
-    for (const player of this.players.values()) player.update(alpha, isWading, delta, entityDepth);
+    for (const view of this.players.values()) {
+      const { seat } = view.player;
+      view.update(alpha, seat ? this.sim.chairOf(seat)?.facing : undefined, isWading, delta, entityDepth);
+    }
 
+    this.fadeTrees(delta);
     for (const npc of this.npcs.values()) npc.update(alpha, delta, entityDepth);
 
     syncViews(this.grenades, this.sim.grenades, (grenade) => new GrenadeView(this, grenade, DEPTH.body));
@@ -275,6 +289,18 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Makes any tree that the local player is behind see-through. */
+  private fadeTrees(delta: number): void {
+    for (const { prop, image } of this.props.values()) {
+      if (prop.kind !== 'tree') continue;
+      const behind =
+        this.me.y < image.y && this.me.y > image.y - image.height && Math.abs(this.me.x - image.x) < image.width / 2;
+      const target = behind ? HIDDEN_BY_TREE_ALPHA : 1;
+      if (image.alpha !== target) image.setAlpha(Phaser.Math.Linear(image.alpha, target, Math.min(1, delta / 80)));
+      if (Math.abs(image.alpha - target) < 0.02) image.setAlpha(target);
+    }
+  }
+
   /** Friends can come and go at any time. */
   private syncPlayers(): void {
     const { players } = this.sim;
@@ -290,9 +316,13 @@ export class GameScene extends Phaser.Scene {
       const doorY = (target.ty + 0.5) * TILE_SIZE;
       const offset = this.me.y < doorY - TILE_SIZE / 2 ? 15 : -15;
       this.prompt.setPosition((target.tx + 0.5) * TILE_SIZE, doorY + offset);
-    } else if (target?.type === 'lamp') {
+    } else if (target?.type === 'chair') {
       const { tx, ty } = target.prop;
-      this.prompt.setPosition((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE - 44); // above the lantern
+      this.prompt.setPosition((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE - 18);
+    } else if (target?.type === 'lamp') {
+      const { kind, tx, ty } = target.prop;
+      const height = LIGHTS[kind]!.height + 11; // above the lantern
+      this.prompt.setPosition((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE - height);
     }
   }
 
@@ -328,18 +358,28 @@ export class GameScene extends Phaser.Scene {
     const x = (prop.tx + 0.5) * TILE_SIZE;
     const feetY = (prop.ty + 0.5) * TILE_SIZE + PROP_TYPES[prop.kind].halfHeight;
     const image = this.add
-      .image(x, feetY, propTexture(prop.kind, hash(prop.tx, prop.ty, this.sim.seed)))
+      .image(x, feetY, propTexture(prop, hash(prop.tx, prop.ty, this.sim.seed)))
       .setOrigin(0.5, 1)
       .setDepth(entityDepth(feetY));
-    if (prop.kind !== 'lamp' && prop.kind !== 'campfire') return { prop, image, lights: [] };
+    const light = LIGHTS[prop.kind];
+    if (!light) return { prop, image, lights: [] };
 
-    const lightHeight = prop.kind === 'lamp' ? 33 : 8;
     const lights = [
-      this.add.image(x, feetY, 'light-pool').setDepth(DEPTH.light),
-      this.add.image(x, feetY - lightHeight, 'light-halo').setDepth(DEPTH.halo),
+      this.add.image(x, feetY, 'light-pool').setDepth(DEPTH.light).setScale(light.poolScale),
+      this.add.image(x, feetY - light.height, 'light-halo').setDepth(DEPTH.halo),
     ];
-    for (const light of lights) light.setBlendMode(Phaser.BlendModes.ADD);
+    for (const image of lights) image.setBlendMode(Phaser.BlendModes.ADD);
     return { prop, image, lights };
+  }
+
+  /** There's at most one per prop on the map, so these can stay for good. */
+  private leaveRubble(id: number): void {
+    const view = this.props.get(id);
+    if (!view) return;
+    const { kind, tx, ty } = view.prop;
+    this.add
+      .image((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE, rubbleTexture(kind, hash(tx, ty, this.sim.seed)))
+      .setDepth(DEPTH.rubble);
   }
 
   private removeProp(id: number): void {
@@ -427,11 +467,11 @@ export class GameScene extends Phaser.Scene {
         image.setTexture(campfireTexture(step));
         for (const light of lights) light.setAlpha(0.8 + (hash(step, prop.id, 3) % 5) * 0.05);
       }
-      if (prop.kind !== 'lamp') continue;
+      if (!isLamp(prop.kind)) continue;
       const stuttering = hash(Math.floor(time / 1300), prop.id, 1) % 5 < 2;
       const powered = !prop.flickers || !stuttering || hash(Math.floor(time / 70), prop.id, 2) % 2 === 0;
       const on = prop.on && powered;
-      const texture = on ? LAMP_ON : LAMP_OFF;
+      const texture = lampTexture(prop.kind, on);
       if (image.texture.key !== texture) image.setTexture(texture);
       for (const light of lights) light.setVisible(on);
     }

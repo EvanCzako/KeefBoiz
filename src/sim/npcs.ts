@@ -2,7 +2,7 @@ import type { Clearing } from './layout';
 import { randomInt, type Rng } from './rng';
 import { healthy, type Sickness } from './sickness';
 import type { Point } from './structures';
-import { Tile, TILE_SIZE, type World } from './world';
+import { isOutdoors, TILE_SIZE, type World } from './world';
 
 /** A neutral villager. They wander near home, and run away when hurt or frightened. */
 export interface Npc {
@@ -47,7 +47,7 @@ export function spawnVillagers(
       const distance = Math.sqrt(rng()) * clearing.radius * 0.8;
       const tx = Math.round(clearing.tx + Math.cos(angle) * distance);
       const ty = Math.round(clearing.ty + Math.sin(angle) * distance);
-      if (world.get(tx, ty) !== Tile.Floor || world.propAt(tx, ty)) continue;
+      if (!isOutdoors(world.get(tx, ty)) || world.propAt(tx, ty)) continue;
       if (Math.hypot(tx - playerSpawn.tx, ty - playerSpawn.ty) < MIN_SPAWN_DISTANCE) continue;
       wanted--;
       npcs.push({
