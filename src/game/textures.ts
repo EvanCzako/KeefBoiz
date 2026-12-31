@@ -18,7 +18,7 @@ import { PROP_ART, PROP_DEBRIS_COLORS } from './propArt';
 import { RUBBLE_ART } from './rubbleArt';
 import { TREE_ART } from './treeArt';
 import { WEAPON_ART } from './weaponArt';
-import { drawTileset, PALETTE, TILESET_HEIGHT, TILESET_WIDTH, WALL_TILES } from './tileset';
+import { drawTileset, paintDayTileset, PALETTE, TILESET_HEIGHT, TILESET_WIDTH, WALL_TILES } from './tileset';
 
 // Placeholder art drawn in code. To use real art, load images under the same
 // texture keys in GameScene.preload() and drop the matching code here.
@@ -59,14 +59,39 @@ export const RIPPLE_FRAMES = RIPPLE_ART.length;
 
 export const playerSheet = (look: number) => `player-${look % PLAYER_LOOKS.length}`;
 
+/** `lean` is -1, 0 or 1. Only trees and bushes have these. */
+export const swayTexture = (key: string, lean: number) => (lean === 0 ? key : `${key}~${lean}`);
+
 export const debrisKey = (source: Tile | PropKind) => `debris-${source}`;
 
 export function createTextures(scene: Phaser.Scene): void {
   if (scene.textures.exists('tiles')) return; // the scene restarts for each new map
 
-  draw(scene, 'tiles', TILESET_WIDTH, TILESET_HEIGHT, drawTileset);
+  const tiles = draw(scene, 'tiles', TILESET_WIDTH, TILESET_HEIGHT, drawTileset);
+  draw(scene, 'tiles-day', TILESET_WIDTH, TILESET_HEIGHT, (ctx) => paintDayTileset(ctx, tiles.getCanvas()));
 
   for (const { key, width, height, paint } of [...PROP_ART, ...TREE_ART, ...RUBBLE_ART, ...WEAPON_ART]) draw(scene, key, width, height, paint);
+
+  // Plants blowing a little to either side
+  for (const { key, width, height } of [...PROP_ART, ...TREE_ART]) {
+    if (!/^(tree|bush)-/.test(key)) continue;
+    const upright = scene.textures.get(key).getSourceImage() as HTMLCanvasElement;
+    for (const lean of [-1, 1]) {
+      draw(scene, swayTexture(key, lean), width, height, (ctx) => {
+        for (let y = 0; y < height; y++) {
+          const up = 1 - y / height;
+          const shift = up > 0.8 && height > 20 ? 2 : up > 0.5 ? 1 : 0;
+          ctx.drawImage(upright, 0, y, width, 1, shift * lean, y, width, 1);
+        }
+      });
+    }
+  }
+
+  // A single white pixel, for Ambience to stretch and tint
+  draw(scene, 'mote', 1, 1, (ctx) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 1, 1);
+  });
 
   const drawDebris = (source: Tile | PropKind, color: string) =>
     draw(scene, debrisKey(source), 2, 2, (ctx) => {

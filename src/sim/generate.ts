@@ -1,8 +1,9 @@
+import { isNight } from './daylight';
 import { furnishHouses } from './furniture';
 import { wearPaths } from './paths';
 import { growPlants } from './plants';
 import { digClearings, placeStructures, type Layout } from './layout';
-import { placeProps } from './props';
+import { isLamp, placeProps } from './props';
 import { createRng, type Rng } from './rng';
 import { Tile, World } from './world';
 
@@ -57,6 +58,8 @@ export function generateMap(seed: number, width = 96, height = 96): GeneratedMap
   furnishHouses(world, rng, layout);
   wearPaths(world, rng, spawn, layout);
   growPlants(world, rng, spawn, layout);
+  // By day, lamps start switched off.
+  for (const prop of world.props) if (isLamp(prop.kind)) prop.on = isNight(seed);
   return { world, spawn, layout };
 }
 

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { isNight } from '../src/sim/daylight';
 import { generateMap } from '../src/sim/generate';
 import { NPC_MAX_HP } from '../src/sim/npcs';
-import { PROP_TYPES } from '../src/sim/props';
+import { isLamp, PROP_TYPES } from '../src/sim/props';
 import { Simulation, type PlayerInput, type SimEvent } from '../src/sim/simulation';
 import { BLAST, WEAPON_ORDER } from '../src/sim/weapons';
 import { isOutdoors, Tile, TILE_SIZE, World } from '../src/sim/world';
@@ -426,6 +427,15 @@ describe('sitting', () => {
 });
 
 describe('lamps', () => {
+  it('start on at night and off by day, with even odds of each', () => {
+    const nights = SEEDS.filter(isNight).length;
+    expect(nights).toBeGreaterThan(35);
+    expect(nights).toBeLessThan(65);
+    for (const seed of SEEDS) {
+      for (const { kind, on } of mapFor(seed).world.props) if (isLamp(kind)) expect(on).toBe(isNight(seed));
+    }
+  });
+
   it.each(['lamp', 'floorLamp'] as const)('can be switched off and on by someone beside them (%s)', (kind) => {
     const sim = new Simulation(1);
     const player = sim.addPlayer();

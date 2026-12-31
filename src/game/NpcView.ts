@@ -24,8 +24,10 @@ export class NpcView extends CharacterView {
     readonly npc: Npc,
     look: number,
     barDepth: number,
+    night: boolean,
+    shadowDepth: number,
   ) {
-    super(scene, villagerSheet(look), npc.x, npc.y);
+    super(scene, villagerSheet(look), npc.x, npc.y, night, shadowDepth);
     this.previous = { x: npc.x, y: npc.y };
     const makeBar = (width: number, height: number, color: number) =>
       scene.add.rectangle(0, 0, width, height, color).setDepth(barDepth).setVisible(false);
@@ -74,6 +76,7 @@ export class NpcView extends CharacterView {
   die(groundDepth: number): void {
     this.barBack.destroy();
     this.bar.destroy();
+    this.shadow.image.destroy();
     this.clearFlash();
     const { body, npc } = this;
     const side = body.flipX ? -1 : 1;

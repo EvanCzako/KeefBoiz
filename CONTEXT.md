@@ -43,6 +43,7 @@ npm run build   # type check, then build to dist/
 | `npcs.ts` | Villager spawning and behaviour |
 | `weapons.ts` | Weapon stats, explosion and gas settings |
 | `sickness.ts` | Nausea and vomiting, shared by players and npcs |
+| `daylight.ts` | Whether a seed is a day or night map |
 | `rng.ts` | Seeded random numbers |
 
 ### `src/game/`
@@ -50,6 +51,10 @@ npm run build   # type check, then build to dist/
 | File | Contents |
 |---|---|
 | `GameScene.ts` | The Phaser scene: input, event effects, camera, lights, water, prompts. `DEPTH` lists the drawing order |
+| `shadows.ts` | Shadows of props and characters: slanted outlines by day, patches at night |
+| `Ambience.ts` | Fireflies, dust, falling leaves, embers, smoke, glints on water, bits of grass underfoot |
+| `roomLight.ts` | Light from floor lamps, stopped by walls but not by windows, open doors or holes |
+| `Darkness.ts` | At night, dims the scene, except around lamps, fires, explosions, players, muzzle flashes and shots in flight. `AMBIENT` sets how dark |
 | `CharacterView.ts` | Shared character animation: facing, walk, idle, vomiting, green tint |
 | `PlayerView.ts`, `NpcView.ts` | Add the held weapon, and the health bar, hurt flash and death |
 | `GrenadeView.ts`, `GasView.ts` | The thrown fish and its cloud |
@@ -83,6 +88,8 @@ How co-op works:
 - **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, paths, and last grass and plants. Most houses cluster in the clearings, around a well or campfire.
 - **Tiles:** dirt, stone, wood and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over.
 - **Houses:** about half are wood and half brick, ruins included, and each is all one material. Wooden walls break in 4 shots or one direct rocket. Brick takes 10 shots or two rockets. Each material has its own window tile, so that window frames keep matching when the walls around them are gone; use `isWindow` to check for either.
+- **Day and night:** half of all seeds are each (`isNight`). Night has `Darkness`. Day has a brighter copy of the ground tiles (`paintDayTileset`), slanted shadows, and lamps that start switched off. New ground art should be drawn in night colours; the day version is worked out from it.
+- **Swaying plants** switch between drawings with their upper rows shifted (`swayTexture`), rather than rotating, which would blur the pixels.
 - **Indoor floors:** each building has one of `INDOOR_FLOORS` in `tileset.ts`, picked by hash. The user picked these, and turned down checkered tiles and cobbles. That's only a look: they're all `Tile.WoodFloor`, and `world.buildingAt` says which building a tile belongs to.
 - **Props:** trash cans, lamps, crates, wells and campfires are solid. Bushes are not, and bullets damage them on the way through. Everything can be destroyed, leaving rubble in matching colours that stays until the map changes (cosmetic, so a guest who joins later doesn't see older rubble). One lamp in three flickers.
 - **Furniture:** about two houses in three have some: tables (always with a chair), chairs and floor lamps. They are ordinary solid props, and floor lamps switch on and off like street lamps (`isLamp` covers both). Placed after the other props, so changing furniture doesn't move them.
@@ -131,4 +138,4 @@ Headless Chrome driven by `puppeteer-core` (installed outside the project) has w
 - Now: GitHub Pages, for playing over the internet. `.github/workflows/deploy.yml` tests, builds and publishes every push to `main`, to https://evanczako.github.io/KeefBoiz/. As of 2026-12-30 the user has made the repository private for now, so the site is down (404); that's expected. Commits use their GitHub noreply address, to keep their email private.
 - Then smoothing: the guest predicting their own movement, and possibly a TURN relay for networks that block direct connections.
 
-**Suggested, but not agreed:** player health and dying, hostile enemies, a darker world with a flashlight, roofs that hide interiors, loot, sound.
+**Suggested, but not agreed:** player health and dying, hostile enemies, a flashlight, roofs that hide interiors, loot, sound.

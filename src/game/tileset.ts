@@ -310,6 +310,48 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
   }
 }
 
+/**
+ * Repaints a finished tileset for daytime. The ground is drawn very dark, to suit the
+ * night, so it gets lighter, warmer and more colourful. Walls are bright enough
+ * already, apart from any ground showing around their edges.
+ */
+export function paintDayTileset(ctx: CanvasRenderingContext2D, night: HTMLCanvasElement): void {
+  ctx.drawImage(night, 0, 0);
+  const image = ctx.getImageData(0, 0, night.width, night.height);
+  // Colours repeat a lot, so work each one out once. Packed as RGB, one map per kind of ground.
+  const lifted = [new Map<number, number>(), new Map<number, number>()];
+  const pack = (hex: string) => parseInt(hex.slice(1), 16);
+  const [outline, floor, floorShadow] = [OUTLINE, FLOOR, FLOOR_SHADOW].map(pack);
+  for (let y = 0; y < night.height; y++) {
+    for (let x = 0; x < night.width; x++) {
+      const frame = Math.floor(y / S) * COLUMNS + Math.floor(x / S);
+      const i = (y * night.width + x) * 4;
+      const color = (image.data[i] << 16) | (image.data[i + 1] << 8) | image.data[i + 2];
+      const isGround = frame < FIRST_WALL ? color !== outline : color === floor || color === floorShadow;
+      if (!isGround) continue;
+      const indoors = frame >= FIRST_INDOOR && frame < FIRST_PIER ? 1 : 0;
+      let day = lifted[indoors].get(color);
+      if (day === undefined) {
+        day = sunlit(color, indoors ? 0.8 : 0.58);
+        lifted[indoors].set(color, day);
+      }
+      image.data[i] = day >> 16;
+      image.data[i + 1] = (day >> 8) & 255;
+      image.data[i + 2] = day & 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Lower `gamma` brightens dark colours more. */
+function sunlit(color: number, gamma: number): number {
+  const warmth = [1.1, 1.04, 0.86];
+  const channels = [color >> 16, (color >> 8) & 255, color & 255].map((c, i) => 255 * (c / 255) ** gamma * warmth[i]);
+  const grey = channels[0] * 0.3 + channels[1] * 0.59 + channels[2] * 0.11;
+  const [r, g, b] = channels.map((c) => Math.max(0, Math.min(255, Math.round(grey + (c - grey) * 1.35))));
+  return (r << 16) | (g << 8) | b;
+}
+
 const int = (rng: Rng, max: number) => Math.floor(rng() * max);
 
 function speckle(fill: Fill, rng: Rng, color: string, count: number): void {
@@ -542,6 +584,18 @@ function drawWater(fill: Fill, variant: number, phase: number, shore: number): v
   }
 
   const foam = phase % 2 === 0 ? '#4d92ad' : '#417f9b';
+  // Broken foam washes out from the shore and back.
+  const reach = [0, 1, 2, 1][phase];
+  const wash = (side: number, place: (along: number, out: number) => void) => {
+    if (!(shore & side)) return;
+    for (let out = 1; out <= reach; out++) {
+      for (let along = 0; along < S; along++) if ((along + out * 3 + variant * 2) % 5 < 3 - out) place(along, out);
+    }
+  };
+  wash(N, (i, out) => fill('#3b7d9a', i, 4 + out));
+  wash(W, (i, out) => fill('#3b7d9a', 1 + out, i));
+  wash(E, (i, out) => fill('#3b7d9a', S - 2 - out, i));
+  wash(SOUTH, (i, out) => fill('#3b7d9a', i, S - 2 - out));
   if (shore & N) {
     fill('#3a2f42', 0, 0, S, 3); // the bank
     fill(OUTLINE, 0, 3, S, 1);

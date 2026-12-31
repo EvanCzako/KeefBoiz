@@ -102,6 +102,29 @@ interface Art {
   paint: (ctx: CanvasRenderingContext2D) => void;
 }
 
+/** Pointing right, with the barrel in the middle of the left edge. Shots alternate between them. */
+const MUZZLE_FLASHES = [
+  [
+    '..oo.....',
+    '.oyyo....',
+    'wwwyyyo..',
+    'wwwwwwyyo',
+    'wwwyyyo..',
+    '.oyyo....',
+    '..oo.....',
+  ],
+  [
+    'oy...o...',
+    '.yyoyo...',
+    'wwwwyyo..',
+    'wwwwwyo..',
+    'wwwwyyo..',
+    '.yyoyo...',
+    'oy...o...',
+  ],
+];
+export const MUZZLE_FLASH_LOOKS = MUZZLE_FLASHES.length;
+
 export const WEAPON_ART: Art[] = [
   ...Object.values(HELD_WEAPONS),
   {
@@ -161,6 +184,12 @@ export const WEAPON_ART: Art[] = [
   { key: 'droplet', width: 2, height: 2, paint: (ctx) => drawPixels(ctx, { l: '#a9dcea', b: '#6fb3cc' }, ['lb', 'bb']) },
   { key: 'blood', width: 2, height: 2, paint: (ctx) => drawPixels(ctx, { r: '#a8322f' }, ['rr', 'rr']) },
   { key: 'fire', width: 4, height: 4, paint: (ctx) => drawPuff(ctx, '#ff9a3c') },
+  ...MUZZLE_FLASHES.map((rows, i) => ({
+    key: `muzzleFlash-${i}`,
+    width: rows[0].length,
+    height: rows.length,
+    paint: (ctx: CanvasRenderingContext2D) => drawPixels(ctx, { w: '#fffbe0', y: '#ffd76a', o: '#ff9a3c' }, rows),
+  })),
   { key: 'scorch', width: 56, height: 44, paint: drawScorch },
   ...Array.from({ length: EXPLOSION_FRAMES }, (_, i) => ({
     key: `explosion-${i}`,

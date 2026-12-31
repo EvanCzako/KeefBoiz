@@ -12,6 +12,7 @@ import {
   WALK_POSES,
   type View,
 } from './characterArt';
+import { Shadow } from './shadows';
 import type { Facing } from '../sim/props';
 import { SPEW_FROM, SPEW_UNTIL, type Sickness } from '../sim/sickness';
 
@@ -48,6 +49,7 @@ interface Motion {
 /** An animated body: faces one way, and walks the way it moves. */
 export class CharacterView {
   readonly body: Phaser.GameObjects.Image;
+  protected readonly shadow: Shadow;
   protected facing: Facing = 'down';
   /** How far the current pose shifts the upper body down, px. */
   protected bob = 0;
@@ -55,7 +57,9 @@ export class CharacterView {
   private wasMoving = false;
   private queasy = false;
 
-  constructor(scene: Phaser.Scene, sheet: string, x: number, y: number) {
+  constructor(scene: Phaser.Scene, sheet: string, x: number, y: number, night: boolean, shadowDepth: number) {
+    const source = { texture: sheet, frameWidth: FRAME_WIDTH, frameHeight: FRAME_HEIGHT, footWidth: 14 };
+    this.shadow = new Shadow(scene, source, night, shadowDepth);
     this.body = scene.add.image(x, y + FEET_OFFSET, sheet, 0).setOrigin(0.5, 1);
   }
 
@@ -103,9 +107,11 @@ export class CharacterView {
     this.setQueasy(sickness.nauseaTicks > 0);
 
     const feetY = y + FEET_OFFSET;
+    const frame = VIEWS.indexOf(view) * POSE_COUNT + pose;
+    this.shadow.place(x, feetY, frame);
     this.body
       .setPosition(x, feetY)
-      .setFrame(VIEWS.indexOf(view) * POSE_COUNT + pose)
+      .setFrame(frame)
       .setFlipX(this.facing === 'left')
       .setDepth(depthAt(feetY));
   }

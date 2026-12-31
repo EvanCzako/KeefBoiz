@@ -24,6 +24,8 @@ interface Species {
   leaves: Leaves;
   /** Fruit or flowers. */
   dots?: string;
+  /** Colours of what drifts down from it, if anything. */
+  falling?: number[];
 }
 
 /** In the same order as their rubble in rubbleArt.ts. */
@@ -31,12 +33,13 @@ export const SPECIES: Species[] = [
   { shape: 'round', trunk: BARK, leaves: ['#6fae55', '#47803f', '#336137', '#25462e'], dots: '#d8483f' }, // apple
   { shape: 'pine', trunk: BARK, leaves: ['#4f9272', '#2f6b56', '#235044', '#1a3a35'] },
   { shape: 'tall', trunk: BIRCH_BARK, leaves: ['#b5cc62', '#86a546', '#637f3a', '#475d30'] },
-  { shape: 'round', trunk: BARK, leaves: ['#f0a04a', '#cc6c33', '#a04a2c', '#743228'] }, // autumn
-  { shape: 'round', trunk: BARK, leaves: ['#f7c6d6', '#dd93b0', '#b56a8e', '#84496b'], dots: '#fff0f5' }, // blossom
+  { shape: 'round', trunk: BARK, leaves: ['#f0a04a', '#cc6c33', '#a04a2c', '#743228'], falling: [0xf0a04a, 0xcc6c33, 0xd8843a] }, // autumn
+  { shape: 'round', trunk: BARK, leaves: ['#f7c6d6', '#dd93b0', '#b56a8e', '#84496b'], dots: '#fff0f5', falling: [0xf7c6d6, 0xdd93b0, 0xfff0f5] }, // blossom
 ];
 
 /** `random` picks among the looks. */
 export const treeTexture = (random: number) => `tree-${random % SPECIES.length}-${(random >>> 8) % SHAPES}`;
+export const fallingColors = (random: number) => SPECIES[random % SPECIES.length].falling;
 export const deadTreeTexture = (random: number) => `deadTree-${(random >>> 8) % SHAPES}`;
 
 export const TREE_ART = Array.from({ length: SHAPES }, (_, shape) => [

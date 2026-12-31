@@ -77,6 +77,8 @@ export const PROP_ART: Art[] = [
     paint: (ctx: CanvasRenderingContext2D) => drawCampfire(ctx, i),
   })),
   { key: 'light-pool', width: 112, height: 80, paint: (ctx) => drawLight(ctx, 112, 80, 0.3) },
+  // White, to be tinted. For lighting up the darkness, where the other two add colour on top.
+  { key: 'glow', width: 192, height: 144, paint: (ctx) => drawLight(ctx, 192, 144, 1, 12, '255, 255, 255') },
   { key: 'light-halo', width: 30, height: 30, paint: (ctx) => drawLight(ctx, 30, 30, 0.45) },
   ...CAN_COLORS.map((colors, i) => ({
     key: `trashCan-${i}`,
@@ -374,15 +376,21 @@ function drawChair(ctx: CanvasRenderingContext2D, facing: Facing): void {
 }
 
 /** A soft ellipse in chunky bands with dithered joins, to be blended additively. */
-function drawLight(ctx: CanvasRenderingContext2D, width: number, height: number, strength: number): void {
-  const bands = 5;
+function drawLight(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  strength: number,
+  bands = 5,
+  color = '255, 196, 104',
+): void {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const distance = Math.hypot((x + 0.5) / width - 0.5, (y + 0.5) / height - 0.5) * 2;
       const dither = (x + y) % 2 === 0 ? 0.25 : -0.25;
       const level = Math.min(bands, Math.floor((1 - distance) * bands + 0.5 + dither));
       if (level <= 0) continue;
-      ctx.fillStyle = `rgba(255, 196, 104, ${(level / bands) * strength})`;
+      ctx.fillStyle = `rgba(${color}, ${(level / bands) * strength})`;
       ctx.fillRect(x, y, 1, 1);
     }
   }

@@ -3,7 +3,8 @@ import { PROP_TYPES, type Facing } from '../sim/props';
 import type { Player } from '../sim/simulation';
 import { CharacterView, FEET_OFFSET } from './CharacterView';
 import { playerSheet, RIPPLE_FRAMES } from './textures';
-import { HELD_WEAPONS } from './weaponArt';
+import type { Glow } from './Darkness';
+import { HELD_WEAPONS, MUZZLE_FLASH_LOOKS } from './weaponArt';
 
 const WALK_FRAME_MS = 105;
 const WADE_FRAME_MS = 210;
@@ -14,6 +15,16 @@ const JUMP_HEIGHT = 6;
 const SEAT_RAISE = 3; // how far sitting lifts their feet off the ground, px
 const SIT_MS = 160; // to get into or out of a chair
 const SIT_HOP = 4;
+const FLASH_MS = 50; // how long the flash itself shows
+/**
+ * The light from it fades for longer than the gun takes to fire again, and is fairly
+ * weak, so that holding the trigger flickers gently instead of strobing.
+ */
+const FLASH_GLOW_MS = 220;
+const FLASHES = {
+  gun: { size: 1, glow: { color: 0xffc878, scale: 0.75, alpha: 0.55 } },
+  rocketLauncher: { size: 2, glow: { color: 0xffa860, scale: 1.2, alpha: 0.9 } },
+};
 const RIPPLE_FRAME_MS = 260;
 const WAKE_MS = 240; // between splashes while wading along
 
@@ -42,6 +53,9 @@ export class PlayerView extends CharacterView {
   private submerged = 0; // 0 on land to 1 standing in water
   private wakeMs = 0;
   private previous: { x: number; y: number };
+  private readonly flash: Phaser.GameObjects.Image;
+  private flashKind: keyof typeof FLASHES = 'gun';
+  private flashAgeMs = Infinity;
   private wasSeated = false;
   /** Where they were drawn when they last sat down or got up, and how long ago that was. */
   private hop = { x: 0, y: 0, ms: SIT_MS };
@@ -51,11 +65,30 @@ export class PlayerView extends CharacterView {
     readonly player: Player,
     look: number,
     private readonly droplets: Phaser.GameObjects.Particles.ParticleEmitter,
+    night: boolean,
+    shadowDepth: number,
+    flashDepth: number,
   ) {
-    super(scene, playerSheet(look), player.x, player.y);
+    super(scene, playerSheet(look), player.x, player.y, night, shadowDepth);
     this.previous = { x: player.x, y: player.y };
     this.ripple = scene.add.image(player.x, player.y, 'ripple-0').setVisible(false);
     this.gun = scene.add.image(player.x, player.y, HELD_WEAPONS[player.weapon].key);
+    this.flash = scene.add.image(0, 0, 'muzzleFlash-0').setOrigin(0, 0.5).setDepth(flashDepth).setVisible(false);
+  }
+
+  /** Lights up the end of the barrel. */
+  shoot(weapon: keyof typeof FLASHES, look: number): void {
+    this.flashKind = weapon;
+    this.flashAgeMs = 0;
+    this.flash.setTexture(`muzzleFlash-${look % MUZZLE_FLASH_LOOKS}`).setScale(FLASHES[weapon].size);
+  }
+
+  /** The light from their last shot, if there's any left. */
+  get flashGlow(): Glow | null {
+    const left = 1 - this.flashAgeMs / FLASH_GLOW_MS;
+    if (left <= 0) return null;
+    const { color, scale, alpha } = FLASHES[this.flashKind].glow;
+    return { ...this.muzzle, color, scale, alpha: alpha * left };
   }
 
   /** Call before each simulation tick, so that movement can be smoothed between ticks. */
@@ -101,6 +134,8 @@ export class PlayerView extends CharacterView {
     const raise = (seated ? SEAT_RAISE : 0) + Math.round(Math.sin(hopped * Math.PI) * SIT_HOP);
     const sink = this.wade(x, y + FEET_OFFSET, wading, moving, deltaMs, depthAt) - raise;
     this.body.y += sink;
+    // Water is too dark to show one, and in a chair it would only double up with the chair's.
+    this.shadow.image.setVisible(!seated && this.submerged === 0);
     // In front of the chair and any table beside it, unless the chair is turned
     // away: then its back hides theirs.
     const chairFeet = player.y + PROP_TYPES.chair.halfHeight;
@@ -137,10 +172,13 @@ export class PlayerView extends CharacterView {
     this.muzzle.x = gunX + Math.cos(aim) * along - Math.sin(aim) * across;
     this.muzzle.y = gunY + Math.sin(aim) * along + Math.cos(aim) * across;
     this.hideBelowWater(sink);
+
+    this.flash.setVisible(this.flashAgeMs < FLASH_MS).setPosition(this.muzzle.x, this.muzzle.y).setRotation(aim);
+    this.flashAgeMs += deltaMs;
   }
 
   destroy(): void {
-    for (const image of [this.body, this.gun, this.ripple]) image.destroy();
+    for (const image of [this.body, this.gun, this.ripple, this.flash, this.shadow.image]) image.destroy();
   }
 
   /** Hops into water and back out of it, with splashes. Returns how far to lower the body, px. */
