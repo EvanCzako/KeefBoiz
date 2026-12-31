@@ -38,6 +38,7 @@ npm run build   # type check, then build to dist/
 | `structures.ts` | How a house, ruin or lake is built from tiles |
 | `props.ts` | Prop types (hit points, hitboxes) and where they are placed |
 | `furniture.ts` | Tables, chairs and floor lamps inside houses |
+| `paths.ts` | Worn paths joining the spawn, clearings, open areas and front doors |
 | `plants.ts` | Grassy regions, and the trees and bushes in them |
 | `npcs.ts` | Villager spawning and behaviour |
 | `weapons.ts` | Weapon stats, explosion and gas settings |
@@ -79,11 +80,13 @@ How co-op works:
 
 ## How the game works now
 
-- **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, and last grass and plants. Most houses cluster in the clearings, around a well or campfire.
+- **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, paths, and last grass and plants. Most houses cluster in the clearings, around a well or campfire.
 - **Tiles:** dirt, stone, wood and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over.
 - **Houses:** about half are wood and half brick, ruins included, and each is all one material. Wooden walls break in 4 shots or one direct rocket. Brick takes 10 shots or two rockets. Each material has its own window tile, so that window frames keep matching when the walls around them are gone; use `isWindow` to check for either.
+- **Indoor floors:** each building has one of `INDOOR_FLOORS` in `tileset.ts`, picked by hash. The user picked these, and turned down checkered tiles and cobbles. That's only a look: they're all `Tile.WoodFloor`, and `world.buildingAt` says which building a tile belongs to.
 - **Props:** trash cans, lamps, crates, wells and campfires are solid. Bushes are not, and bullets damage them on the way through. Everything can be destroyed, leaving rubble in matching colours that stays until the map changes (cosmetic, so a guest who joins later doesn't see older rubble). One lamp in three flickers.
 - **Furniture:** about two houses in three have some: tables (always with a chair), chairs and floor lamps. They are ordinary solid props, and floor lamps switch on and off like street lamps (`isLamp` covers both). Placed after the other props, so changing furniture doesn't move them.
+- **Paths:** `Tile.Path` is only a look; it plays like bare floor. One search outwards from the spawn finds the easiest way back from everywhere, so routes merge like a tree. Main paths are two tiles wide, and those to doors are one. Grass and new plants keep off them.
 - **Plants:** five species of tree (cosmetic, picked by hash) and dead trees. Only the trunk is solid. They grow mostly on `Tile.Grass`, with a few on bare floor, and never where they'd hide a building or another prop. Trees go see-through while the local player is behind them. Walls broken inside a meadow leave bare floor.
 - **Sitting:** E beside a chair sits down; E or moving gets up. While seated, a player's position is the middle of the chair, which is inside a solid prop, so use `standingSpot` for anywhere that needs open ground. They can still shoot.
 - **Weapons:** gun, rocket launcher (area damage) and fish grenade (bounces, breaks windows, then releases gas that makes people vomit). Ammo is unlimited. Blasts and gas ignore walls.
@@ -94,8 +97,9 @@ How co-op works:
 
 - **Every dry walkable tile must be reachable from the spawn without wading** (treating closed doors as passable). Structures clear a one-tile path around themselves, and `wouldBlockPath` in `props.ts` rejects solid props that could close a gap. After changing generation, check this over a few thousand seeds, not only the 100 in the tests.
 - **Generation order affects every map.** Adding or removing a random call changes everything generated after it for existing seeds. That's acceptable at this stage, but worth mentioning to the user.
+- **Rock boundaries are overlays.** Harder rock reaches into softer rock through extra map layers (`blendFrame`), so `refreshTile` has to update those along with the tile itself.
 - **`isSolid` and `isDryLand` are not opposites.** `isSolid` means a wall: it stops everyone and bullets, and is used for drawing edges. Water is neither solid nor dry land. Neither check includes props.
-- **Side or front door?** `runsNorthSouth` in `tileset.ts` relies on outdoor ground (`isOutdoors`: floor or grass) being directly outside houses, and on broken house walls becoming `Tile.WoodFloor`. Any new outdoor ground tile must be added to `isOutdoors`.
+- **Side or front door?** `runsNorthSouth` in `tileset.ts` relies on outdoor ground (`isOutdoors`: floor, grass or path) being directly outside houses, and on broken house walls becoming `Tile.WoodFloor`. Any new outdoor ground tile must be added to `isOutdoors`.
 - **Bullets start in line with the player's centre**, not at the gun. The picture starts at the barrel and blends onto the true path, so aiming stays exact.
 - Characters face where they aim, not where they walk, and walk backwards when retreating. The exception is sitting: then they face the way the chair does, and only the weapon follows the aim.
 - `world.ts` and `props.ts` import each other. That works because neither uses the other while loading.
@@ -124,7 +128,7 @@ Headless Chrome driven by `puppeteer-core` (installed outside the project) has w
 
 **Private two-player co-op.** Room codes and the basic game work (see `src/net/`). Agreed order for the rest:
 - Done: two windows on one computer, and two computers on the same Wi-Fi (`npm run dev -- --host`).
-- Now: GitHub Pages, for playing over the internet. `.github/workflows/deploy.yml` tests, builds and publishes every push to `main`, to https://evanczako.github.io/KeefBoiz/. The user has agreed to the repository being public. Commits use their GitHub noreply address, to keep their email private.
+- Now: GitHub Pages, for playing over the internet. `.github/workflows/deploy.yml` tests, builds and publishes every push to `main`, to https://evanczako.github.io/KeefBoiz/. As of 2026-12-30 the user has made the repository private for now, so the site is down (404); that's expected. Commits use their GitHub noreply address, to keep their email private.
 - Then smoothing: the guest predicting their own movement, and possibly a TURN relay for networks that block direct connections.
 
-**Suggested, but not agreed:** player health and dying, hostile enemies, a darker world with a flashlight, paths in clearings, roofs that hide interiors, loot, sound.
+**Suggested, but not agreed:** player health and dying, hostile enemies, a darker world with a flashlight, roofs that hide interiors, loot, sound.

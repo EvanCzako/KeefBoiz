@@ -13,6 +13,9 @@ const CHAIRS = [1, 3] as const; // per table, if they fit
 const FLOOR_LAMP_CHANCE = 0.6;
 const SPARE_CHAIR_CHANCE = 0.3;
 const ROOM_FOR_TWO_TABLES = 20; // floor tiles
+// In tiles, so that chairs don't bunch up
+const TABLE_SPACING = 4;
+const SPARE_CHAIR_SPACING = 2.5; // from any table or other chair
 
 /** Where a chair can go relative to its table, and which way it then faces. */
 const SEATS: readonly { dx: number; dy: number; facing: Facing }[] = [
@@ -38,12 +41,23 @@ function furnish(world: World, rng: Rng, house: Rect): void {
     !isBesideDoor(world, tx, ty) &&
     !(PROP_TYPES[kind].solid && wouldBlockPath(world, tx, ty));
 
+  /** Whether any of these kinds of furniture in this house is closer than `spacing`. */
+  const isNear = (kinds: PropKind[], spacing: number, tx: number, ty: number): boolean => {
+    for (let y = top; y <= bottom; y++) {
+      for (let x = left; x <= right; x++) {
+        const prop = world.propAt(x, y);
+        if (prop && kinds.includes(prop.kind) && Math.hypot(x - tx, y - ty) < spacing) return true;
+      }
+    }
+    return false;
+  };
+
   /** A table with chairs. Tries again elsewhere if there's no room for even one chair. */
   const addTable = (): void => {
     for (let tries = 0; tries < 20; tries++) {
       const tx = randomInt(rng, left, right);
       const ty = randomInt(rng, top, bottom);
-      if (!fits('table', tx, ty)) continue;
+      if (!fits('table', tx, ty) || isNear(['table'], TABLE_SPACING, tx, ty)) continue;
       const table = world.addProp('table', tx, ty);
 
       const wanted = randomInt(rng, ...CHAIRS);
@@ -65,6 +79,7 @@ function furnish(world: World, rng: Rng, house: Rect): void {
       const tx = rng() < 0.5 ? left : right;
       const ty = rng() < 0.5 ? top : bottom;
       if (!fits(kind, tx, ty)) continue;
+      if (kind === 'chair' && isNear(['table', 'chair'], SPARE_CHAIR_SPACING, tx, ty)) continue;
       world.addProp(kind, tx, ty, { facing });
       return;
     }

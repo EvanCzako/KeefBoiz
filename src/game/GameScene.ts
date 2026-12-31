@@ -12,7 +12,7 @@ import { NpcView } from './NpcView';
 import { PlayerView } from './PlayerView';
 import { createTextures, debrisKey, PROP_KINDS } from './textures';
 import { EXPLOSION_FRAMES, HELD_WEAPONS } from './weaponArt';
-import { hash, tileFrame, WALL_TILES, WATER_PHASES } from './tileset';
+import { blendFrame, BLENDING_ROCKS, hash, tileFrame, WALL_TILES, WATER_PHASES } from './tileset';
 
 const WATER_STEP_MS = 420;
 const TICK_MS = 1000 / TICK_RATE;
@@ -64,6 +64,8 @@ export class GameScene extends Phaser.Scene {
   me!: Player;
   private session!: Session;
   private layer!: Phaser.Tilemaps.TilemapLayer;
+  /** One for each of BLENDING_ROCKS, on top of `layer`. */
+  private blendLayers!: Phaser.Tilemaps.TilemapLayer[];
   private players!: Map<number, PlayerView>;
   private droplets!: Emitter;
   private bullets!: Map<number, BulletView>;
@@ -331,6 +333,9 @@ export class GameScene extends Phaser.Scene {
     const map = this.make.tilemap({ tileWidth: TILE_SIZE, tileHeight: TILE_SIZE, width, height });
     const tileset = map.addTilesetImage('tiles', 'tiles', TILE_SIZE, TILE_SIZE)!;
     this.layer = map.createBlankLayer('world', tileset) as Phaser.Tilemaps.TilemapLayer;
+    this.blendLayers = BLENDING_ROCKS.map(
+      (rock) => map.createBlankLayer(`blend-${rock}`, tileset) as Phaser.Tilemaps.TilemapLayer,
+    );
     this.waterTiles = [];
     for (let ty = 0; ty < height; ty++) {
       for (let tx = 0; tx < width; tx++) {
@@ -343,6 +348,9 @@ export class GameScene extends Phaser.Scene {
   private refreshTile(tx: number, ty: number): void {
     if (!this.sim.world.inBounds(tx, ty)) return;
     this.layer.putTileAt(tileFrame(this.sim.world, tx, ty, this.sim.seed, this.waterPhase), tx, ty);
+    BLENDING_ROCKS.forEach((rock, i) => {
+      this.blendLayers[i].putTileAt(blendFrame(this.sim.world, tx, ty, this.sim.seed, rock), tx, ty);
+    });
   }
 
   /** For when a tile opens up: its neighbours' edges and shadows change too. */

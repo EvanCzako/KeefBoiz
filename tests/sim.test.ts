@@ -7,6 +7,9 @@ import { BLAST, WEAPON_ORDER } from '../src/sim/weapons';
 import { isOutdoors, Tile, TILE_SIZE, World } from '../src/sim/world';
 
 const SEEDS = Array.from({ length: 100 }, (_, i) => i * 7919);
+/** The map for one of SEEDS. Shared between tests, so only for reading. */
+const maps = new Map(SEEDS.map((seed) => [seed, generateMap(seed)]));
+const mapFor = (seed: number) => maps.get(seed)!;
 const idle: PlayerInput = { moveX: 0, moveY: 0, aim: 0, fire: false, interact: false, switchWeapon: false };
 
 const isSolidProp = (world: World, x: number, y: number) => {
@@ -32,7 +35,7 @@ describe('generateMap', () => {
 
   it('makes roomy, enclosed caves whose floor is all reachable from the spawn', () => {
     for (const seed of SEEDS) {
-      const { world, spawn } = generateMap(seed);
+      const { world, spawn } = mapFor(seed);
       let floor = 0;
       for (let y = 0; y < world.height; y++) {
         for (let x = 0; x < world.width; x++) {
@@ -65,7 +68,7 @@ describe('buildings', () => {
     let brick = 0;
     let wooden = 0;
     for (const seed of SEEDS) {
-      const { world, layout } = generateMap(seed);
+      const { world, layout } = mapFor(seed);
       const { buildings } = layout;
       expect(buildings.length, `seed ${seed}`).toBeGreaterThanOrEqual(3);
       for (const { x, y, width, height } of buildings) {
@@ -100,7 +103,7 @@ describe('buildings', () => {
 });
 
 describe('layout', () => {
-  const maps = SEEDS.map((seed) => generateMap(seed));
+  const maps = SEEDS.map(mapFor);
 
   it('gathers most buildings into clearings, but not all of them', () => {
     let inside = 0;
@@ -206,7 +209,7 @@ describe('water', () => {
 describe('props', () => {
   it('stand on open floor, with every kind present and only some lamps flickering', () => {
     for (const seed of SEEDS) {
-      const { world } = generateMap(seed);
+      const { world } = mapFor(seed);
       const props = [...world.props];
       for (const { kind, tx, ty } of props) {
         const indoors = ['table', 'chair', 'floorLamp'].includes(kind);
@@ -255,13 +258,34 @@ describe('props', () => {
   });
 });
 
+describe('paths', () => {
+  it('join the spawn to every clearing, without trees on them or taking over the map', () => {
+    for (const seed of SEEDS) {
+      const { world, layout, spawn } = mapFor(seed);
+      const reached = new Set([`${spawn.tx},${spawn.ty}`]);
+      const queue = [[spawn.tx, spawn.ty]];
+      for (const [x, y] of queue) {
+        expect(['tree', 'deadTree']).not.toContain(world.propAt(x, y)?.kind);
+        for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+          if (world.get(nx, ny) !== Tile.Path || reached.has(`${nx},${ny}`)) continue;
+          reached.add(`${nx},${ny}`);
+          queue.push([nx, ny]);
+        }
+      }
+      for (const { tx, ty } of layout.clearings) expect(reached, `seed ${seed}`).toContain(`${tx},${ty}`);
+      expect(reached.size, `seed ${seed}`).toBeGreaterThan(100);
+      expect(reached.size, `seed ${seed}`).toBeLessThan(world.width * world.height * 0.15);
+    }
+  });
+});
+
 describe('plants', () => {
   it('grow far more thickly on grass than on bare ground', () => {
     const tiles = { grass: 0, bare: 0 };
     const trees = { grass: 0, bare: 0 };
     const bushes = { grass: 0, bare: 0 };
     for (const seed of SEEDS) {
-      const { world } = generateMap(seed);
+      const { world } = mapFor(seed);
       let grass = 0;
       for (let y = 0; y < world.height; y++) {
         for (let x = 0; x < world.width; x++) {
@@ -290,15 +314,22 @@ describe('furniture', () => {
     const seen = new Set<string>();
     let furnished = 0;
     let empty = 0;
+    let twoTables = 0;
     for (const seed of SEEDS) {
-      const { world, layout } = generateMap(seed);
+      const { world, layout } = mapFor(seed);
       const props = [...world.props];
       for (const { x, y, width, height } of layout.buildings) {
         const inside = props.filter((p) => p.tx > x && p.tx < x + width - 1 && p.ty > y && p.ty < y + height - 1);
         if (inside.length > 0) furnished++;
         else empty++;
         for (const { kind } of inside) seen.add(kind);
-        for (const table of inside.filter((p) => p.kind === 'table')) {
+        const tables = inside.filter((p) => p.kind === 'table');
+        if (tables.length === 2) {
+          twoTables++;
+          const [a, b] = tables;
+          expect(Math.hypot(a.tx - b.tx, a.ty - b.ty), `seed ${seed}`).toBeGreaterThanOrEqual(4);
+        }
+        for (const table of tables) {
           const hasChair = inside.some((p) => {
             const [dx, dy] = steps[p.facing];
             return p.kind === 'chair' && p.tx + dx === table.tx && p.ty + dy === table.ty;
@@ -309,6 +340,7 @@ describe('furniture', () => {
     }
     expect([...seen].sort()).toEqual(['chair', 'floorLamp', 'table']);
     expect(furnished).toBeGreaterThan(empty);
+    expect(twoTables).toBeGreaterThan(0);
     expect(empty).toBeGreaterThan(0);
   });
 });

@@ -1,3 +1,4 @@
+import type { Rect } from './structures';
 import { PROP_TYPES, type Prop, type PropKind } from './props';
 
 export const TILE_SIZE = 16;
@@ -17,6 +18,7 @@ export const Tile = {
   WoodWall: 11,
   WoodWindow: 12, // a window in a wooden wall
   Grass: 13,
+  Path: 14,
 } as const;
 export type Tile = (typeof Tile)[keyof typeof Tile];
 
@@ -36,6 +38,7 @@ export const MAX_HP: Record<Tile, number> = {
   [Tile.WoodWall]: 4,
   [Tile.WoodWindow]: 1,
   [Tile.Grass]: 0,
+  [Tile.Path]: 0,
 };
 
 const NOT_SOLID: ReadonlySet<Tile> = new Set([
@@ -45,6 +48,7 @@ const NOT_SOLID: ReadonlySet<Tile> = new Set([
   Tile.Water,
   Tile.Pier,
   Tile.Grass,
+  Tile.Path,
 ]);
 const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
   Tile.Brick,
@@ -55,13 +59,15 @@ const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
 ]);
 
 /** Whether this is open ground outside a building. */
-export const isOutdoors = (tile: Tile) => tile === Tile.Floor || tile === Tile.Grass;
+export const isOutdoors = (tile: Tile) => tile === Tile.Floor || tile === Tile.Grass || tile === Tile.Path;
 
 export const isWindow = (tile: Tile) => tile === Tile.Window || tile === Tile.WoodWindow;
 
 export type DamageResult = 'none' | 'damaged' | 'destroyed';
 
 export class World {
+  /** Every house and ruin, walls included. They stay listed however damaged they get. */
+  readonly buildings: Rect[] = [];
   private readonly tiles: Uint8Array;
   private readonly hp: Uint8Array;
   private readonly propsByTile = new Map<number, Prop>();
@@ -98,6 +104,11 @@ export class World {
   /** Whether this is a wall, which stops both players and bullets. */
   isSolid(tx: number, ty: number): boolean {
     return !NOT_SOLID.has(this.get(tx, ty));
+  }
+
+  /** The house or ruin that this is within, if any. */
+  buildingAt(tx: number, ty: number): Rect | undefined {
+    return this.buildings.find((b) => tx >= b.x && ty >= b.y && tx < b.x + b.width && ty < b.y + b.height);
   }
 
   /** Whether this is part of a house, inside or out. */

@@ -54,6 +54,7 @@ function clearSite(
 
 /** `facing` is somewhere the door should tend to face, such as the middle of a village. */
 export function buildHouse(world: World, rng: Rng, site: Rect, facing?: Point): void {
+  world.buildings.push(site);
   const { wall, window } = pickMaterial(rng);
   const openings: Opening[] = []; // wall tiles that could hold a door or window
   clearSite(
@@ -87,6 +88,7 @@ export function buildHouse(world: World, rng: Rng, site: Rect, facing?: Point): 
 
 /** A house that has mostly fallen down. */
 export function buildRuin(world: World, rng: Rng, site: Rect): void {
+  world.buildings.push(site);
   const { wall } = pickMaterial(rng);
   const openings: Opening[] = [];
   const rubble = () => (rng() < 0.55 ? Tile.WoodFloor : Tile.Floor);

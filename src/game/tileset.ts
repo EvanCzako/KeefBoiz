@@ -75,19 +75,33 @@ const SOUTH = 4;
 const W = 8;
 const SIDES = 16;
 
-// Frame order: floors, wood floors, open door, then for every wall look each
+/** Floors inside buildings. Each building has one throughout, wherever `Tile.WoodFloor` is. */
+const INDOOR_FLOORS = [
+  drawWoodFloor,
+  drawFlagstones,
+  drawHerringbone,
+  drawDarkBoards,
+  drawTerracotta,
+  drawCarpet,
+  drawMosaic,
+  drawMarble,
+];
+
+// Frame order: floors, indoor floors, open doors, then for every wall look each
 // damage stage and each combination of open sides.
 const FLOOR_VARIANTS = 8;
-const WOOD_VARIANTS = 4;
-const FIRST_WOOD = FLOOR_VARIANTS * 2; // x2: with and without a wall's shadow
-const DOOR_OPEN_FRAME = FIRST_WOOD + WOOD_VARIANTS * 2;
-const FIRST_PIER = DOOR_OPEN_FRAME + 4; // two directions, with and without shadow
+const INDOOR_VARIANTS = 4;
+const FIRST_INDOOR = FLOOR_VARIANTS * 2; // x2: with and without a wall's shadow
+const FIRST_OPEN_DOOR = FIRST_INDOOR + INDOOR_FLOORS.length * INDOOR_VARIANTS * 2;
+const FIRST_PIER = FIRST_OPEN_DOOR + INDOOR_FLOORS.length * 4; // two directions, with and without shadow
 const FIRST_WATER = FIRST_PIER + SIDES; // which sides have water beside them
 const WATER_VARIANTS = 4;
 export const WATER_PHASES = 4; // steps in the ripple animation
 const FIRST_GRASS = FIRST_WATER + WATER_VARIANTS * WATER_PHASES * SIDES; // which sides have bare ground beside them
 const GRASS_VARIANTS = 8;
-const FIRST_WALL = FIRST_GRASS + GRASS_VARIANTS * 2 * SIDES; // x2: with and without shadow
+const FIRST_PATH = FIRST_GRASS + GRASS_VARIANTS * 2 * SIDES; // x2: with and without shadow
+const PATH_VARIANTS = 6;
+const FIRST_WALL = FIRST_PATH + PATH_VARIANTS * 4 * SIDES; // x4: shadow or not, among grass or not
 const FRAMES_PER_LOOK = DAMAGE_STAGES * SIDES;
 
 const firstFrame = {} as Record<WallTile, number>;
@@ -96,6 +110,16 @@ for (const tile of WALL_TILES) {
   firstFrame[tile] = frameCount;
   frameCount += STYLES[tile].length * DETAILS * FRAMES_PER_LOOK;
 }
+
+// Then overlays that blend one kind of rock into another. Harder rock reaches into
+// softer rock, never the other way, so each boundary is only drawn once.
+const ROCKS: readonly Tile[] = [Tile.Dirt, Tile.Stone, Tile.Bedrock]; // softest first
+/** The rocks that reach into others. Each needs a map layer, as a tile can border more than one. */
+export const BLENDING_ROCKS = [Tile.Stone, Tile.Bedrock] as const;
+const BLEND_VARIANTS = 4;
+const BLEND_SHAPES = 3 ** 4; // each side is open, has the harder rock, or neither
+const FIRST_BLEND = frameCount;
+frameCount += BLENDING_ROCKS.length * BLEND_VARIANTS * BLEND_SHAPES;
 
 export const TILESET_FRAMES = frameCount;
 const COLUMNS = 64;
@@ -112,7 +136,15 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
     const bare = sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Floor);
     return FIRST_GRASS + ((random % GRASS_VARIANTS) * 2 + shadow) * SIDES + bare;
   }
-  if (tile === Tile.WoodFloor) return FIRST_WOOD + (random % WOOD_VARIANTS) * 2 + shadow;
+  if (tile === Tile.Path) {
+    const edges = sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Floor || world.get(x, y) === Tile.Grass);
+    const grass = sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Grass);
+    const grassy = grass !== 0 && grass === edges ? 1 : 0;
+    return FIRST_PATH + ((random % PATH_VARIANTS) * 4 + grassy * 2 + shadow) * SIDES + edges;
+  }
+  if (tile === Tile.WoodFloor) {
+    return FIRST_INDOOR + (indoorFloor(world, tx, ty, seed) * INDOOR_VARIANTS + (random % INDOOR_VARIANTS)) * 2 + shadow;
+  }
   if (tile === Tile.Pier) return FIRST_PIER + sidesWhere(tx, ty, (x, y) => world.get(x, y) === Tile.Water);
   if (tile === Tile.Water) {
     const shore = sidesWhere(tx, ty, (x, y) => world.get(x, y) !== Tile.Water && world.get(x, y) !== Tile.Pier);
@@ -121,7 +153,7 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
   }
 
   const side = runsNorthSouth(world, tx, ty) ? 1 : 0;
-  if (tile === Tile.DoorOpen) return DOOR_OPEN_FRAME + side * 2 + shadow;
+  if (tile === Tile.DoorOpen) return FIRST_OPEN_DOOR + indoorFloor(world, tx, ty, seed) * 4 + side * 2 + shadow;
 
   const directional = isWindow(tile) || tile === Tile.Door;
   const style = directional ? side : patch(tx, ty, seed + tile) % STYLES[tile].length;
@@ -130,6 +162,29 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
   const stage = health === 1 ? 0 : health > 0.5 ? 1 : 2;
   const open = sidesWhere(tx, ty, (x, y) => !world.isSolid(x, y));
   return firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
+}
+
+/** Which of INDOOR_FLOORS the building here has. */
+function indoorFloor(world: World, tx: number, ty: number, seed: number): number {
+  const building = world.buildingAt(tx, ty);
+  return building ? hash(building.x, building.y, seed) % INDOOR_FLOORS.length : 0;
+}
+
+/** The overlay for `rock` reaching into this tile from its neighbours, or -1 for none. */
+export function blendFrame(world: World, tx: number, ty: number, seed: number, rock: (typeof BLENDING_ROCKS)[number]): number {
+  const hardness = ROCKS.indexOf(world.get(tx, ty));
+  if (hardness < 0 || hardness >= ROCKS.indexOf(rock)) return -1;
+  const reaching = sidesWhere(tx, ty, (x, y) => world.get(x, y) === rock);
+  if (reaching === 0) return -1;
+  const open = sidesWhere(tx, ty, (x, y) => !world.isSolid(x, y));
+  const variant = hash(tx, ty, seed + rock) % BLEND_VARIANTS;
+  const first = FIRST_BLEND + (BLENDING_ROCKS.indexOf(rock) * BLEND_VARIANTS + variant) * BLEND_SHAPES;
+  return first + blendShape(reaching, open);
+}
+
+/** Numbers the combinations of sides. No side can be in both. */
+function blendShape(reaching: number, open: number): number {
+  return [N, E, SOUTH, W].reduce((shape, side) => shape * 3 + (reaching & side ? 1 : open & side ? 2 : 0), 0);
 }
 
 /** Which of a tile's four neighbours pass a test, as N | E | SOUTH | W flags. */
@@ -202,9 +257,16 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
 
   for (const shadow of [0, 1]) {
     for (let i = 0; i < FLOOR_VARIANTS; i++) drawFloor(at(i * 2 + shadow), i, shadow === 1);
-    for (let i = 0; i < WOOD_VARIANTS; i++) drawWoodFloor(at(FIRST_WOOD + i * 2 + shadow), i, shadow === 1);
-    drawOpenDoor(at(DOOR_OPEN_FRAME + shadow), shadow === 1);
-    drawOpenSideDoor(at(DOOR_OPEN_FRAME + 2 + shadow), shadow === 1);
+    INDOOR_FLOORS.forEach((drawIndoors, style) => {
+      for (let i = 0; i < INDOOR_VARIANTS; i++) {
+        drawIndoors(at(FIRST_INDOOR + (style * INDOOR_VARIANTS + i) * 2 + shadow), i, shadow === 1);
+      }
+      const door = FIRST_OPEN_DOOR + style * 4 + shadow;
+      drawIndoors(at(door), 0, shadow === 1);
+      drawOpenDoor(at(door));
+      drawIndoors(at(door + 2), 0, shadow === 1);
+      drawOpenSideDoor(at(door + 2));
+    });
   }
 
   for (let sides = 0; sides < SIDES; sides++) {
@@ -212,11 +274,26 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
     for (let i = 0; i < GRASS_VARIANTS * 2; i++) {
       drawGrass(at(FIRST_GRASS + i * SIDES + sides), i >> 1, i % 2 === 1, sides);
     }
+    for (let i = 0; i < PATH_VARIANTS * 4; i++) {
+      drawPath(at(FIRST_PATH + i * SIDES + sides), i >> 2, i % 2 === 1, sides, (i & 2) !== 0);
+    }
     for (let i = 0; i < WATER_VARIANTS * WATER_PHASES; i++) {
       const variant = Math.floor(i / WATER_PHASES);
       drawWater(at(FIRST_WATER + i * SIDES + sides), variant, i % WATER_PHASES, sides);
     }
   }
+
+  BLENDING_ROCKS.forEach((rock, r) => {
+    for (let variant = 0; variant < BLEND_VARIANTS; variant++) {
+      const first = FIRST_BLEND + (r * BLEND_VARIANTS + variant) * BLEND_SHAPES;
+      for (let reaching = 1; reaching < SIDES; reaching++) {
+        for (let open = 0; open < SIDES; open++) {
+          if (reaching & open) continue;
+          drawBlend(at(first + blendShape(reaching, open)), PALETTE[rock], 200 + r * 10 + variant, reaching, open);
+        }
+      }
+    }
+  });
 
   for (const tile of WALL_TILES) {
     STYLES[tile].forEach((style, styleIndex) => {
@@ -281,9 +358,31 @@ function drawGrass(fill: Fill, variant: number, shadow: boolean, bare: number): 
   }
   if (shadow) fill('#1c2c22', 0, 0, S, 3);
 
-  // Bite unevenly into each bare side, with a few loose blades beyond the edge.
+  fray(fill, rng, bare, FLOOR, '#22332a', '#2f4a33');
+}
+
+/** Packed earth and gravel. `edges` is the sides where it gives way to grass or cave floor. */
+function drawPath(fill: Fill, variant: number, shadow: boolean, edges: number, grassy: boolean): void {
+  const rng = createRng(variant + 160);
+  fill('#4d433f', 0, 0, S, S);
+  for (let i = 0; i < 4; i++) fill('#453b38', int(rng, 13), int(rng, 14), 3 + int(rng, 5), 1 + int(rng, 2));
+  speckle(fill, rng, '#5c504a', 7);
+  speckle(fill, rng, '#3b322f', 5);
+  for (let i = int(rng, 3); i > 0; i--) {
+    const x = 2 + int(rng, 11);
+    const y = 2 + int(rng, 11);
+    fill('#362d2b', x, y + 1, 3, 1);
+    fill('#75685f', x, y, 2, 1);
+  }
+  if (shadow) fill('#322a28', 0, 0, S, 3);
+  if (grassy) fray(fill, rng, edges, '#2b4230', '#3a332f', '#3b5a3c');
+  else fray(fill, rng, edges, FLOOR, '#3a322f', '#453b38');
+}
+
+/** Bites unevenly into some sides of a tile, leaving a rim, and a few loose bits beyond it. */
+function fray(fill: Fill, rng: Rng, sides: number, background: string, rim: string, loose: string): void {
   for (const [side, across] of [[N, true], [SOUTH, true], [W, false], [E, false]] as const) {
-    if (!(bare & side)) continue;
+    if (!(sides & side)) continue;
     const far = side === SOUTH || side === E;
     let depth = 1 + int(rng, 3);
     for (let i = 0; i < S; i++) {
@@ -293,9 +392,9 @@ function drawGrass(fill: Fill, variant: number, shadow: boolean, bare: number): 
         if (across) fill(color, i, start, 1, length);
         else fill(color, start, i, length, 1);
       };
-      put(FLOOR, 0, depth);
-      put('#22332a', depth, 1);
-      if (rng() < 0.12) put('#2f4a33', int(rng, depth), 1);
+      put(background, 0, depth);
+      put(rim, depth, 1);
+      if (rng() < 0.12) put(loose, int(rng, depth), 1);
     }
   }
 }
@@ -309,6 +408,123 @@ function drawWoodFloor(fill: Fill, variant: number, shadow: boolean): void {
     fill('#563d2f', int(rng, 12), y + 1, 3, 1); // grain
   }
   if (shadow) fill('#2c1e18', 0, 0, S, 3);
+}
+
+/** Uneven slabs of grey stone. */
+function drawFlagstones(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 60);
+  fill('#2b2d36', 0, 0, S, S); // the gaps, along the right and bottom of each slab
+  const split = [7, 9, 6, 10][variant];
+  for (const [y, height, x] of [[0, 8, split], [8, 8, S - split]]) {
+    for (const [left, width] of [[0, x], [x, S - x]]) {
+      fill(['#474b57', '#4d515d', '#41454f'][int(rng, 3)], left, y, width - 1, height - 1);
+      fill('#575c69', left, y, width - 2, 1);
+      fill('#3b3e48', left + 1 + int(rng, 3), y + 2 + int(rng, 4), 2, 1);
+    }
+  }
+  if (shadow) fill('#22232b', 0, 0, S, 3);
+}
+
+/** Short blocks of wood laid in zigzags. */
+function drawHerringbone(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 70);
+  for (let v = 0; v < 4; v++) {
+    for (let u = 0; u < 4; u++) {
+      const x = u * 4;
+      const y = v * 4;
+      // Each block covers two cells: 0 and 1 are the ends of one lying across, 3 and 2 of one going down.
+      const part = (u - v + 4) % 4;
+      const across = part < 2;
+      fill(across ? '#65452d' : '#573a27', x, y, 4, 4);
+      fill(across ? '#755236' : '#64442d', x, y, across ? 4 : 1, across ? 1 : 4);
+      fill('#3a2619', across ? x : x + 3, across ? y + 3 : y, across ? 4 : 1, across ? 1 : 4);
+      if (part === 1) fill('#3a2619', x + 3, y, 1, 4);
+      if (part === 2) fill('#3a2619', x, y + 3, 4, 1);
+      if (rng() < 0.2) fill('#4c3222', x + 1, y + 1, across ? 2 : 1, across ? 1 : 2);
+    }
+  }
+  if (shadow) fill('#2b1c13', 0, 0, S, 3);
+}
+
+/** Wide, nearly black boards running up the screen. */
+function drawDarkBoards(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 75);
+  for (const [x, width] of [[0, 8], [8, 8]]) {
+    fill(['#33272b', '#382b2e', '#2f2428'][int(rng, 3)], x, 0, width, S);
+    fill('#45363a', x, 0, 1, S);
+    fill('#1d1518', x + width - 1, 0, 1, S);
+    for (let i = 0; i < 3; i++) fill('#281e22', x + 2 + int(rng, 4), int(rng, 11), 1, 3 + int(rng, 4)); // grain
+    if (rng() < 0.4) {
+      const y = 2 + int(rng, 12);
+      fill('#1d1518', x, y, width, 1); // a joint, with nails
+      fill('#5c4a4d', x + 2, y - 1);
+      fill('#5c4a4d', x + 5, y - 1);
+    }
+  }
+  if (shadow) fill('#161013', 0, 0, S, 3);
+}
+
+/** Square clay tiles. */
+function drawTerracotta(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 80);
+  fill('#43302b', 0, 0, S, S); // the gaps
+  for (const y of [0, 8]) {
+    for (const x of [0, 8]) {
+      fill(['#7f4a36', '#874f39', '#764333'][int(rng, 3)], x, y, 7, 7);
+      fill('#955c43', x, y, 6, 1);
+      fill('#6a3c2e', x, y + 6, 7, 1);
+      if (rng() < 0.35) fill('#6a3c2e', x + 1 + int(rng, 4), y + 2 + int(rng, 3), 2, 1);
+    }
+  }
+  if (shadow) fill('#33211d', 0, 0, S, 3);
+}
+
+/** Deep red carpet with a woven diamond pattern. */
+function drawCarpet(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 90);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const fromCentre = Math.abs(x - 7.5) + Math.abs(y - 7.5);
+      const line = fromCentre === 8;
+      const heart = fromCentre <= 2;
+      fill(line ? '#94703f' : heart ? '#a5814a' : (x + y) % 2 === 0 ? '#5e2734' : '#55222f', x, y);
+    }
+  }
+  for (let i = 0; i < 3; i++) fill('#4a1d29', int(rng, 14), int(rng, 14), 2, 1); // worn spots
+  if (shadow) fill('#32131c', 0, 0, S, 3);
+}
+
+/** Tiny tiles in mixed blues and greens. */
+function drawMosaic(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 95);
+  fill('#1c2a33', 0, 0, S, S);
+  for (let y = 0; y < S; y += 4) {
+    for (let x = 0; x < S; x += 4) {
+      const color = ['#2f5563', '#35606a', '#2b4b5e', '#3d6f70', '#2f5563', '#6d8f86'][int(rng, 6)];
+      fill(color, x, y, 3, 3);
+    }
+  }
+  if (shadow) fill('#14202a', 0, 0, S, 3);
+}
+
+/** Big pale polished slabs with veins. */
+function drawMarble(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 98);
+  fill(['#7d7a80', '#827f85', '#78757c', '#7f7c84'][variant], 0, 0, S, S);
+  for (let i = 0; i < 2; i++) {
+    let y = 1 + int(rng, 12);
+    const slope = rng() < 0.5 ? -1 : 1;
+    for (let x = int(rng, 5); x < 9 + int(rng, 7); x++) {
+      if (rng() < 0.5) y += slope;
+      fill('#66636c', x, y);
+      if (rng() < 0.3) fill('#918e95', x, y + 1);
+    }
+  }
+  fill('#96939a', 0, 0, S - 1, 1);
+  fill('#96939a', 0, 0, 1, S - 1);
+  fill('#55525b', S - 1, 0, 1, S);
+  fill('#55525b', 0, S - 1, S, 1);
+  if (shadow) fill('#45434b', 0, 0, S, 3);
 }
 
 /** `shore` is the sides with land beside them. Water sits lower than the ground. */
@@ -369,13 +585,12 @@ const DOOR = PALETTE[Tile.Door];
 const DOOR_FRAME = '#5c3a1c';
 const DOOR_KNOB = '#fff0a8';
 
-// Open doors are outlined and lit like walls. The walls either side of the
+// Open doors are drawn over an indoor floor, and are outlined and lit like walls. The walls either side of the
 // doorway draw their own edges, so the doorway itself needs none.
 
 /** Swung back against the left of the doorway, so seen edge-on. */
-function drawOpenDoor(fill: Fill, shadow: boolean): void {
+function drawOpenDoor(fill: Fill): void {
   const topHeight = S - FACE_HEIGHT;
-  drawWoodFloor(fill, 0, shadow);
   fill(OUTLINE, 0, 0, 5, S);
   fill(DOOR.top, 0, 1, 4, topHeight - 1);
   fill(DOOR.light, 0, 1, 4, 1);
@@ -385,15 +600,14 @@ function drawOpenDoor(fill: Fill, shadow: boolean): void {
 }
 
 /** Swung back against the top of the doorway, so its front is visible. */
-function drawOpenSideDoor(fill: Fill, shadow: boolean): void {
-  drawWoodFloor(fill, 0, shadow);
+function drawOpenSideDoor(fill: Fill): void {
   fill(OUTLINE, 0, 0, S, 9);
   fill(DOOR.top, 1, 0, S - 2, 2);
   fill(DOOR.light, 1, 2, S - 2, 1);
   fill(DOOR.face, 1, 3, S - 2, FACE_HEIGHT - 1);
   for (const x of [5, 10]) fill(DOOR.faceDark, x, 3, 1, FACE_HEIGHT - 1);
   fill(DOOR_KNOB, 12, 5, 2, 2);
-  fill('#2c1e18', 0, 9, S, 3); // its shadow on the wood floor
+  fill('rgba(0, 0, 0, 0.4)', 0, 9, S, 3); // its shadow on the floor
 }
 
 function drawWall(fill: Fill, tile: WallTile, style: Style, seed: number, stage: number, open: number): void {
@@ -408,6 +622,46 @@ function drawWall(fill: Fill, tile: WallTile, style: Style, seed: number, stage:
   for (let i = 0; i < stage * 3; i++) drawCrack(fill, crackRng, '#17121c', 7);
 
   drawEdges(fill, tile, createRng(seed + 3), open, topHeight);
+}
+
+/**
+ * Ragged fingers of rock reaching in from some sides, and a few loose bits past them.
+ * Keeps clear of the outlines on open sides, and carries on down the front of the wall.
+ */
+function drawBlend(fill: Fill, colors: Colors, seed: number, reaching: number, open: number): void {
+  const rng = createRng(seed);
+  const covered = new Set<number>();
+  const topHeight = open & SOUTH ? S - FACE_HEIGHT : S;
+  for (const side of [N, E, SOUTH, W]) {
+    let depth = 0;
+    let run = 0;
+    for (let i = 0; i < S; i++) {
+      if (run-- <= 0) {
+        depth = int(rng, 8);
+        run = int(rng, 3);
+      }
+      const loose = rng() < 0.18 ? depth + 1 + int(rng, 3) : -1;
+      if (!(reaching & side)) continue; // but still use up the same random numbers
+      for (let d = 0; d <= loose || d < depth; d++) {
+        if (d >= depth && d !== loose) continue;
+        const inward = side === SOUTH || side === E ? S - 1 - d : d;
+        covered.add(side === N || side === SOUTH ? inward * S + i : i * S + inward);
+      }
+    }
+  }
+
+  const margin = 3; // as deep as the outline and its lit edge get
+  for (const pixel of covered) {
+    const x = pixel % S;
+    const y = Math.floor(pixel / S);
+    if ((open & N && y < margin) || (open & W && x < margin) || (open & E && x >= S - margin)) continue;
+    if (open & SOUTH && y >= S - 2) continue;
+    const grain = hash(x, y, seed) % 100;
+    let color = grain < 14 ? colors.dark : grain < 21 ? colors.light : colors.top;
+    if (y === topHeight - 1 && open & SOUTH) color = colors.light;
+    else if (y >= topHeight) color = grain < 30 ? colors.faceDark : colors.face;
+    fill(color, x, y);
+  }
 }
 
 /** `wall` differs from `colors` only for windows: see wallColors(). */
