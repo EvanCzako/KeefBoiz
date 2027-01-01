@@ -1,4 +1,4 @@
-export type WeaponKind = 'gun' | 'rocketLauncher' | 'fishGrenade' | 'chainsaw';
+export type WeaponKind = 'fists' | 'gun' | 'rocketLauncher' | 'fishGrenade' | 'chainsaw';
 
 interface Weapon {
   name: string;
@@ -13,6 +13,8 @@ interface Weapon {
 }
 
 export const WEAPONS: Record<WeaponKind, Weapon> = {
+  // Neither fired nor thrown: see FISTS.
+  fists: { name: 'fists', cooldownTicks: 13, speed: 0, lifeTicks: 0, damage: 1, explosive: false, thrown: false },
   gun: { name: 'gun', cooldownTicks: 7, speed: 380, lifeTicks: 70, damage: 1, explosive: false, thrown: false },
   rocketLauncher: {
     name: 'rocket launcher',
@@ -44,6 +46,12 @@ export const WEAPONS: Record<WeaponKind, Weapon> = {
   },
 };
 
+export const FISTS = {
+  /** Where along a punch it can land, from the player's centre, px. */
+  reach: [4, 8, 12, 15],
+  shove: 4, // how far it knocks people back, px
+};
+
 export const CHAINSAW = {
   cutTicks: 5, // between cuts while it runs
   damage: 1, // per cut
@@ -56,8 +64,8 @@ export const CHAINSAW = {
   radius: 11, // within which it hits people as it spins past, px
 };
 
-/** The order that switching weapons goes through. */
-export const WEAPON_ORDER: WeaponKind[] = ['gun', 'rocketLauncher', 'fishGrenade', 'chainsaw'];
+/** The order that switching weapons goes through, from the one players start with. */
+export const WEAPON_ORDER: WeaponKind[] = ['fists', 'gun', 'rocketLauncher', 'fishGrenade', 'chainsaw'];
 
 /** Damage by distance from the middle of an explosion. */
 export const BLAST = { radius: 40, damage: 3, coreRadius: 24, coreDamage: 6 };

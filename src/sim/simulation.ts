@@ -17,7 +17,7 @@ import { FAINT_TICKS, fullHealth, recover, type Health } from './health';
 import { createRng, type Rng } from './rng';
 import { footKind, isBench, isFoot, otherHalf, facingStep, isSwitchable, PROP_TYPES, type Prop, type PropKind } from './props';
 import { healthy, stepSickness, type Sickness } from './sickness';
-import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, GAS, LOOSE_BARREL, PIERCE_CHANCE, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
+import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, FISTS, GAS, LOOSE_BARREL, PIERCE_CHANCE, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
 import { isClosedDoor, isOpenDoor, isWindow, Tile, TILE_SIZE, type World } from './world';
 
 // The game rules. Nothing in src/sim may import Phaser or touch the DOM: that
@@ -177,6 +177,7 @@ export type SimEvent =
   /** `culprit` is the id of the player whose doing it is, if anyone's. */
   | { type: 'npcHurt' | 'npcDied'; id: number; x: number; y: number; culprit: number | null }
   | { type: 'gasReleased'; x: number; y: number; from: 'fish' | 'outhouse' }
+  | { type: 'punched'; playerId: number; landed: boolean }
   /** A chainsaw went through someone, cutting in the direction of `angle`. `playerId` is null if it was thrown. */
   | { type: 'sawed'; x: number; y: number; angle: number; killed: boolean; playerId: number | null }
   /** `facing` is in radians. */
@@ -329,6 +330,10 @@ export class Simulation {
     if (input.fire && player.cooldown === 0 && !retching && !this.isLyingDown(player)) {
       const weapon = WEAPONS[player.weapon];
       player.cooldown = weapon.cooldownTicks;
+      if (player.weapon === 'fists') {
+        events.push({ type: 'punched', playerId: player.id, landed: this.punch(player, events) });
+        return;
+      }
       const dx = Math.cos(input.aim);
       const dy = Math.sin(input.aim);
       if (weapon.thrown) {
@@ -357,6 +362,39 @@ export class Simulation {
       });
       events.push({ type: 'shot', weapon: player.weapon, playerId: player.id, x, y, angle: input.aim });
     }
+  }
+
+  /** Hits the first thing in reach, and returns whether there was one. Walls are too tough to damage, other than glass. */
+  private punch(player: Player, events: SimEvent[]): boolean {
+    const { damage } = WEAPONS.fists;
+    const [dx, dy] = [Math.cos(player.aim), Math.sin(player.aim)];
+    const ownSeat = [player.seat?.propId, this.besideOnBench(player)?.id];
+    for (const along of FISTS.reach) {
+      const at = { x: player.x + dx * along, y: player.y + dy * along };
+      const [tx, ty] = [toTile(at.x), toTile(at.y)];
+      if (this.world.isSolid(tx, ty)) {
+        const sconce = this.world.propAt(tx, ty);
+        if (sconce && !isBehind(sconce, player)) this.damageProp(sconce, damage, at.x, at.y, events);
+        else if (isWindow(this.world.get(tx, ty))) this.damageTile(tx, ty, damage, events);
+        return true;
+      }
+      const npc = this.npcTouching(at);
+      if (npc) {
+        this.damageNpc(npc, damage, player, events);
+        this.moveBody(npc, dx * FISTS.shove, dy * FISTS.shove, false);
+        return true;
+      }
+      const loose = this.looseBarrels.find((b) => Math.hypot(b.x - at.x, b.y - at.y) <= LOOSE_BARREL.radius + 1);
+      if (loose) {
+        loose.hp -= damage;
+        return true;
+      }
+      const prop = this.propTouching(at);
+      if (!prop || ownSeat.includes(prop.id)) continue;
+      this.damageProp(prop, damage, at.x, at.y, events);
+      return true;
+    }
+    return false;
   }
 
   private useChainsaw(player: Player, isThrow: boolean, events: SimEvent[]): void {

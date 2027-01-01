@@ -12,6 +12,18 @@ const FISH = {
   w: '#f4f0dc',
   x: '#2a1d2e',
 };
+/** How far an arm is stretched out for a punch: partly, then fully. */
+export const PUNCH_STAGES = [1, 2];
+export const punchTexture = (stage: number) => `punch-${stage}`;
+const PUNCH = [
+  '.......oooo.',
+  'oooooooossso',
+  'ssssssssssso',
+  'SSSSSSSSsSSo',
+  'oooooooooooo',
+];
+const punchWidth = (stage: number) => (stage === 1 ? 8 : 12);
+
 const HAND = { o: OUTLINE, s: '#f0c090', S: '#cf9468' };
 
 interface HeldWeapon {
@@ -28,6 +40,16 @@ interface HeldWeapon {
 
 /** Weapons as held, pointing right, each drawn with the hand that holds it. */
 export const HELD_WEAPONS: Record<WeaponKind, HeldWeapon> = {
+  fists: {
+    key: 'held-fists',
+    width: 5,
+    height: 3,
+    hand: { x: 2.5, y: 1 },
+    muzzle: { x: 4, y: 1 },
+    shotKey: 'bullet', // unused, since nothing is fired
+    bulky: false,
+    paint: (ctx) => drawPixels(ctx, HAND, ['ossSo', 'osSSo', '.ooo.']),
+  },
   gun: {
     key: 'held-gun',
     width: 12,
@@ -160,6 +182,12 @@ export const MUZZLE_FLASH_LOOKS = MUZZLE_FLASHES.length;
 
 export const WEAPON_ART: Art[] = [
   ...Object.values(HELD_WEAPONS),
+  ...PUNCH_STAGES.map((stage) => ({
+    key: punchTexture(stage),
+    width: punchWidth(stage),
+    height: PUNCH.length,
+    paint: (ctx: CanvasRenderingContext2D) => drawPixels(ctx, HAND, PUNCH.map((row) => row.slice(-punchWidth(stage)))),
+  })),
   ...[0, 1].flatMap((chain) =>
     [false, true].flatMap((isBloody) =>
       [false, true].map((isHeld) => ({

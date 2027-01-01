@@ -4,7 +4,7 @@ import { TICK_RATE, type Player } from '../sim/simulation';
 import { CharacterView, FEET_OFFSET } from './CharacterView';
 import { playerSheet, RIPPLE_FRAMES } from './textures';
 import type { Glow } from './Darkness';
-import { chainsawTexture, HELD_WEAPONS, MUZZLE_FLASH_LOOKS } from './weaponArt';
+import { chainsawTexture, HELD_WEAPONS, MUZZLE_FLASH_LOOKS, punchTexture } from './weaponArt';
 
 const WALK_FRAME_MS = 105;
 const WADE_FRAME_MS = 210;
@@ -32,6 +32,12 @@ const FLASHES = {
   gun: { size: 1, glow: { color: 0xffc878, scale: 0.75, alpha: 0.55 } },
   rocketLauncher: { size: 2, glow: { color: 0xffa860, scale: 1.2, alpha: 0.9 } },
 };
+/** How far the arm is out at each point in a punch, until `until` ms. */
+const PUNCH_TIMELINE = [
+  // Straight out, with no wind-up, so that it feels as quick as the click.
+  { until: 65, stage: 2 },
+  { until: 100, stage: 1 },
+];
 const RIPPLE_FRAME_MS = 260;
 const WAKE_MS = 240; // between splashes while wading along
 
@@ -55,6 +61,10 @@ export class PlayerView extends CharacterView {
   /** Where shots appear to come from. */
   readonly muzzle = { x: 0, y: 0 };
   private readonly gun: Phaser.GameObjects.Image;
+  /** Their usual fist, while they punch with the other one. */
+  private readonly restingFist: Phaser.GameObjects.Image;
+  private punchAgeMs = Infinity;
+  private punchesWithOther = true; // swaps with every punch
   private leftHandedUp = false;
   private readonly ripple: Phaser.GameObjects.Image;
   private submerged = 0; // 0 on land to 1 standing in water
@@ -84,6 +94,7 @@ export class PlayerView extends CharacterView {
     this.previous = { x: player.x, y: player.y };
     this.ripple = scene.add.image(player.x, player.y, 'ripple-0').setVisible(false);
     this.gun = scene.add.image(player.x, player.y, HELD_WEAPONS[player.weapon].key);
+    this.restingFist = scene.add.image(0, 0, HELD_WEAPONS.fists.key).setVisible(false);
     this.stars = Array.from({ length: STARS }, () => scene.add.image(0, 0, 'star').setDepth(flashDepth).setVisible(false));
     this.snore = scene.add.image(0, 0, 'snore').setDepth(flashDepth).setVisible(false);
     this.flash = scene.add.image(0, 0, 'muzzleFlash-0').setOrigin(0, 0.5).setDepth(flashDepth).setVisible(false);
@@ -94,6 +105,12 @@ export class PlayerView extends CharacterView {
     this.flashKind = weapon;
     this.flashAgeMs = 0;
     this.flash.setTexture(`muzzleFlash-${look % MUZZLE_FLASH_LOOKS}`).setScale(FLASHES[weapon].size);
+  }
+
+  /** Throws a punch, with each hand in turn. */
+  punch(): void {
+    this.punchAgeMs = 0;
+    this.punchesWithOther = !this.punchesWithOther;
   }
 
   /** For when their chainsaw has cut someone. */
@@ -206,6 +223,9 @@ export class PlayerView extends CharacterView {
     this.muzzle.y = gunY + Math.sin(aim) * along + Math.cos(aim) * across;
     this.hideBelowWater(lying ? 0 : sink);
     this.gun.setVisible(!lying && !(weapon === 'chainsaw' && player.sawBackIn > 0));
+    this.restingFist.setVisible(false);
+    if (weapon === 'fists') this.poseFists(x, gunY, handX, aim, lying);
+    this.punchAgeMs += deltaMs;
     const snoring = lying && hopped === 1;
     this.snore.setVisible(snoring).setTexture(seat?.kind === 'bath' ? 'bubble' : 'snore');
     if (snoring) {
@@ -219,14 +239,31 @@ export class PlayerView extends CharacterView {
     this.flashAgeMs += deltaMs;
   }
 
+  /** Their usual fist has already been put in place, as if it were a weapon. */
+  private poseFists(x: number, handY: number, handX: number, aim: number, lying: boolean): void {
+    const now = PUNCH_TIMELINE.find(({ until }) => this.punchAgeMs < until);
+    this.gun.setFlipY(false).setOrigin(0.5).setRotation(0);
+    if (!now) return;
+    const { depth } = this.gun;
+    if (this.punchesWithOther) {
+      this.restingFist.setVisible(!lying).setPosition(x + handX, handY).setDepth(depth);
+      // From the side, the other arm is beyond the body.
+      const isSide = this.facing === 'left' || this.facing === 'right';
+      this.gun.setPosition(isSide ? x + handX : x - handX, handY - (isSide ? 1 : 0));
+      if (isSide) this.gun.setDepth(this.body.depth - 0.01);
+    }
+    this.gun.setTexture(punchTexture(now.stage)).setOrigin(0, 0.5).setFlipY(Math.cos(aim) < 0).setRotation(aim);
+  }
+
   /** Staggers, falls over, then lies there seeing stars. */
   private faint(ms: number, deltaMs: number, depthAt: (feetY: number) => number): void {
     this.hasFainted = true;
     const { x, y, aim, sickness } = this.player;
     const still = { x: 0, y: 0 };
     this.animate({ x, y, facing: aim, velocity: still, sickness, walkFrameMs: WALK_FRAME_MS, deltaMs, depthAt });
-    for (const image of [this.ripple, this.flash, this.snore]) image.setVisible(false);
+    for (const image of [this.ripple, this.flash, this.snore, this.restingFist]) image.setVisible(false);
     this.flashAgeMs = Infinity;
+    this.punchAgeMs = Infinity;
     this.body.setCrop();
 
     const side = this.body.flipX ? -1 : 1;
@@ -239,11 +276,11 @@ export class PlayerView extends CharacterView {
       this.body.setOrigin(0.5).setAngle(-90 * side * fallen).setPosition(x, Phaser.Math.Linear(standingY, y, fallen));
     }
     this.shadow.image.setVisible(fallen === 0);
-    // It slips out of their hand and lands beside them.
+    // It slips out of their hand and lands beside them, unless it is their hand.
     const { key } = HELD_WEAPONS[this.player.weapon];
     this.gun
       .setTexture(key)
-      .setVisible(true)
+      .setVisible(this.player.weapon !== 'fists')
       .setOrigin(0.5)
       .setFlipY(false)
       .setRotation(0.4 * side)
@@ -270,7 +307,7 @@ export class PlayerView extends CharacterView {
   }
 
   destroy(): void {
-    for (const image of [...this.stars, this.body, this.gun, this.ripple, this.flash, this.snore, this.shadow.image]) image.destroy();
+    for (const image of [...this.stars, this.body, this.gun, this.restingFist, this.ripple, this.flash, this.snore, this.shadow.image]) image.destroy();
   }
 
   /** Hops into water and back out of it, with splashes. Returns how far to lower the body, px. */

@@ -341,6 +341,10 @@ export class GameScene extends Phaser.Scene {
           this.shake(40, 0.0008);
         }
         break;
+      case 'punched':
+        this.players.get(event.playerId)?.punch();
+        if (event.landed) this.shake(40, 0.0012);
+        break;
       case 'gasReleased':
         this.gasPuffs.explode(26, event.x, event.y);
         if (event.from === 'fish') this.fishBits.explode(9, event.x, event.y);

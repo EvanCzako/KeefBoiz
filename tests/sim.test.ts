@@ -5,7 +5,7 @@ import { NPC_MAX_HP } from '../src/sim/npcs';
 import { canSee } from '../src/sim/navigate';
 import { FAINT_TICKS, PLAYER_MAX_HP } from '../src/sim/health';
 import { isBench, otherHalf, facingStep, groundTile, isFurniture, isLamp, PROP_TYPES } from '../src/sim/props';
-import { isResting, Simulation, type PlayerInput, type SimEvent } from '../src/sim/simulation';
+import { isResting, Simulation, type Player, type PlayerInput, type SimEvent } from '../src/sim/simulation';
 import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, WEAPON_ORDER, WEAPONS } from '../src/sim/weapons';
 import { contains, isClosedDoor, isOutdoors, MAX_HP, Tile, TILE_SIZE, World } from '../src/sim/world';
 import { createRng } from '../src/sim/rng';
@@ -29,6 +29,12 @@ function snapshot(world: World): string {
   let out = '';
   for (let y = 0; y < world.height; y++) for (let x = 0; x < world.width; x++) out += world.get(x, y);
   return out;
+}
+
+/** Players start with their fists, but most tests are about shooting. */
+function withGun(player: Player): Player {
+  player.weapon = 'gun';
+  return player;
 }
 
 describe('generateMap', () => {
@@ -280,7 +286,7 @@ describe('layout', () => {
 describe('water', () => {
   it('slows players down, and lets bullets over', () => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const ty = Math.floor(player.y / TILE_SIZE);
     sim.world.set(tx, ty, Tile.Water);
@@ -324,7 +330,7 @@ describe('props', () => {
   /** A player with a prop directly to the right, and floor beyond it. */
   function setUp(kind: 'trashCan' | 'lamp' | 'bush') {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const ty = Math.floor(player.y / TILE_SIZE);
     for (let i = 0; i < 4; i++) sim.world.set(tx + i, ty, Tile.Floor);
@@ -497,7 +503,7 @@ describe('furniture', () => {
 
   it('lets players open and close fridges, but not wardrobes', () => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const [tx, ty] = [Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE)];
     const use = () => sim.step(new Map([[player.id, { ...idle, interact: true }]]));
     const fridge = sim.world.addProp('fridge', tx, ty);
@@ -515,7 +521,7 @@ describe('sitting', () => {
   /** A player in an open room, with a chair on the tile to their right. */
   function setUp() {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE);
     const ty = Math.floor(player.y / TILE_SIZE);
     for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
@@ -574,7 +580,7 @@ describe('sitting', () => {
 
   it('is for one person per chair, and ends if the chair breaks', () => {
     const { sim, player, chair, step } = setUp();
-    const friend = sim.addPlayer();
+    const friend = withGun(sim.addPlayer());
     step({ interact: true });
     expect(sim.interactableInReach(friend)).toBeNull();
     sim.world.damageProp(chair, 99);
@@ -614,7 +620,7 @@ describe('lamps', () => {
 
   it.each(['lamp', 'floorLamp'] as const)('can be switched off and on by someone beside them (%s)', (kind) => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const lamp = sim.world.addProp(kind, tx, Math.floor(player.y / TILE_SIZE));
     const use = () => sim.step(new Map([[player.id, { ...idle, interact: true }]]));
@@ -650,7 +656,7 @@ describe('sconces', () => {
   /** A player with a wall directly to the right, and a sconce on one side of it. */
   function setUp(facing: 'left' | 'right') {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const ty = Math.floor(player.y / TILE_SIZE);
     sim.world.set(tx, ty, Tile.Brick);
@@ -689,11 +695,86 @@ describe('sconces', () => {
   });
 });
 
+describe('fists', () => {
+  /** A player with a clear floor around them, and something one tile to the right. */
+  function setUp() {
+    const sim = new Simulation(1);
+    const player = sim.addPlayer();
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+    for (const prop of [...sim.world.props]) sim.world.damageProp(prop, 999);
+    for (let y = -4; y <= 4; y++) for (let x = -4; x <= 9; x++) sim.world.set(tx + x, ty + y, Tile.Floor);
+    const [npc, witness] = sim.npcs;
+    sim.npcs = [];
+    /** Holds fire down, and returns how many punches were thrown and how many landed. */
+    const punch = (ticks = 1, aim = 0) => {
+      const events: SimEvent[] = [];
+      for (let i = 0; i < ticks; i++) events.push(...sim.step(new Map([[player.id, { ...idle, fire: true, aim }]])));
+      const thrown = events.filter((e) => e.type === 'punched');
+      return { thrown: thrown.length, landed: thrown.filter((e) => e.landed).length, events };
+    };
+    return { sim, world: sim.world, player, npc, witness, tx, ty, punch };
+  }
+
+  it('are what players start with, and hit nothing out of reach', () => {
+    const { sim, player, npc, punch } = setUp();
+    expect(player.weapon).toBe('fists');
+    sim.npcs = [npc];
+    Object.assign(npc, { x: player.x + 30, y: player.y });
+    const { thrown, landed } = punch();
+    expect([thrown, landed, npc.hp, sim.bullets.length]).toEqual([1, 0, 5, 0]);
+  });
+
+  it('hurt villagers and knock them back, no faster than one punch at a time', () => {
+    const { sim, player, npc, punch } = setUp();
+    sim.npcs = [npc];
+    Object.assign(npc, { x: player.x + 12, y: player.y });
+    expect(punch().landed).toBe(1);
+    expect(npc.hp).toBe(4);
+    expect(npc.x).toBeGreaterThan(player.x + 15);
+    expect(npc.fears.map(({ playerId }) => playerId)).toEqual([player.id]);
+    expect(punch(WEAPONS.fists.cooldownTicks - 1).thrown).toBe(0);
+    expect(punch(2).thrown).toBe(1);
+  });
+
+  it('alarm only those who see someone hurt, as they make no noise', () => {
+    for (const hasVictim of [true, false]) {
+      const { sim, player, npc, witness, punch } = setUp();
+      sim.npcs = hasVictim ? [npc, witness] : [witness];
+      Object.assign(npc, { x: player.x + 12, y: player.y });
+      Object.assign(witness, { x: player.x + 60, y: player.y + 20 });
+      punch();
+      expect(witness.fearTicks > 0).toBe(hasVictim);
+    }
+  });
+
+  it('break glass and props, but not walls', () => {
+    const { world, tx, ty, punch } = setUp();
+    world.set(tx + 1, ty, Tile.Window);
+    punch();
+    expect(world.isSolid(tx + 1, ty)).toBe(false);
+    world.addProp('trashCan', tx + 1, ty);
+    punch(300);
+    expect(world.propAt(tx + 1, ty)).toBeUndefined();
+    world.set(tx + 1, ty, Tile.Dirt);
+    const hp = world.getHp(tx + 1, ty);
+    expect(punch(100).landed).toBeGreaterThan(3);
+    expect(world.getHp(tx + 1, ty)).toBe(hp);
+  });
+
+  it('do not hit the chair they are sitting on', () => {
+    const { world, player, tx, ty, punch, sim } = setUp();
+    const chair = world.addProp('chair', tx + 1, ty);
+    sim.step(new Map([[player.id, { ...idle, interact: true }]]));
+    expect(player.seat?.propId).toBe(chair.id);
+    for (let i = 0; i < 16; i++) expect(punch(20, (i / 16) * Math.PI * 2).landed).toBe(0);
+  });
+});
+
 describe('rocket launcher', () => {
   /** A player with a rocket launcher, in a solid block of one material but for the row they're in. */
   function setUp(material: Tile) {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE);
     const ty = Math.floor(player.y / TILE_SIZE);
     for (const prop of [...sim.world.props]) sim.world.damageProp(prop, 999);
@@ -708,7 +789,7 @@ describe('rocket launcher', () => {
     return { sim, player, tx, ty, shoot };
   }
 
-  it('is reached by switching weapons, which cycles back to the gun', () => {
+  it('is reached by switching weapons, which cycles back round', () => {
     const { sim, player } = setUp(Tile.Dirt);
     expect(player.weapon).toBe('rocketLauncher');
     for (let i = 1; i < WEAPON_ORDER.length; i++) sim.step(new Map([[player.id, { ...idle, switchWeapon: true }]]));
@@ -743,7 +824,7 @@ describe('beds', () => {
   /** A player in an open room, with a bed to their right. Its foot is on their row, or else its head. */
   function setUp(atFoot: boolean) {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const [tx, row] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
     const ty = atFoot ? row - 1 : row;
     for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
@@ -835,7 +916,7 @@ describe('bathrooms', () => {
 
   it('can be used: toilets are for sitting on, and baths for lying in', () => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const [tx, ty] = [Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE)];
     const step = (input: Partial<PlayerInput> = {}) => sim.step(new Map([[player.id, { ...idle, ...input }]]));
     const toilet = sim.world.addProp('toilet', tx, ty);
@@ -859,7 +940,7 @@ describe('TVs, radios and rugs', () => {
   it('start switched off, and E switches them', () => {
     for (const kind of ['tv', 'radio'] as const) {
       const sim = new Simulation(1);
-      const player = sim.addPlayer();
+      const player = withGun(sim.addPlayer());
       const prop = sim.world.addProp(kind, Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE));
       expect(prop.on).toBe(false);
       const events = sim.step(new Map([[player.id, { ...idle, interact: true }]]));
@@ -871,7 +952,7 @@ describe('TVs, radios and rugs', () => {
   it('can be told apart from a chair just as close, by aiming', () => {
     for (const [aim, type] of [[-Math.PI / 2, 'switch'], [Math.PI / 2, 'seat']] as const) {
       const sim = new Simulation(1);
-      const player = sim.addPlayer();
+      const player = withGun(sim.addPlayer());
       const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
       sim.world.addProp('tv', tx, ty - 1);
       sim.world.addProp('chair', tx, ty + 1, { facing: 'up' });
@@ -902,7 +983,7 @@ describe('health', () => {
   /** A player in the open, with nobody and nothing else around. */
   function setUp() {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
     sim.npcs = [];
     const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
@@ -959,7 +1040,7 @@ describe('health', () => {
     const { sim, player, step, blast } = setUp();
     const spawn = { x: player.x, y: player.y };
     step({ moveX: 1 }, 60);
-    const friend = sim.addPlayer({ x: player.x - 6 * TILE_SIZE, y: player.y });
+    const friend = withGun(sim.addPlayer({ x: player.x - 6 * TILE_SIZE, y: player.y }));
     blast(5);
     blast(5);
     expect(player.faintTicks).toBeGreaterThan(0);
@@ -986,7 +1067,7 @@ describe('chainsaw', () => {
   /** A player holding one in the open, facing right. */
   function setUp() {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     player.weapon = 'chainsaw';
     for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
     const villager = sim.npcs[0];
@@ -1100,7 +1181,7 @@ describe('benches', () => {
   /** A player in the open, with a bench to their right. */
   function setUp(sideways = false) {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
     sim.npcs = [];
     const [tx, ty] = [Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE)];
@@ -1117,7 +1198,7 @@ describe('benches', () => {
 
   it('seat two people side by side', () => {
     const { sim, player, left, right, step, tx, ty } = setUp();
-    const friend = sim.addPlayer({ x: (tx + 2.5) * TILE_SIZE, y: (ty + 0.5) * TILE_SIZE });
+    const friend = withGun(sim.addPlayer({ x: (tx + 2.5) * TILE_SIZE, y: (ty + 0.5) * TILE_SIZE }));
     step({ interact: true });
     sim.step(new Map([[friend.id, { ...idle, interact: true }]]));
     expect([player.seat?.propId, friend.seat?.propId]).toEqual([left.id, right.id]);
@@ -1126,7 +1207,7 @@ describe('benches', () => {
   it('seat two people on one that faces sideways too, who can get up on either side', () => {
     for (const moveX of [-1, 1]) {
       const { sim, player, left, right, step, tx, ty } = setUp(true);
-      const friend = sim.addPlayer({ x: (tx + 1.5) * TILE_SIZE, y: (ty + 1.5) * TILE_SIZE });
+      const friend = withGun(sim.addPlayer({ x: (tx + 1.5) * TILE_SIZE, y: (ty + 1.5) * TILE_SIZE }));
       step({ interact: true });
       sim.step(new Map([[friend.id, { ...idle, interact: true }]]));
       expect([player.seat?.propId, friend.seat?.propId]).toEqual([left.id, right.id]);
@@ -1159,7 +1240,7 @@ describe('benches', () => {
 describe('outhouses', () => {
   it('open and close, and let out gas when destroyed', () => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const [tx, ty] = [Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE)];
     const outhouse = sim.world.addProp('outhouse', tx, ty);
     const step = (input: Partial<PlayerInput>) => sim.step(new Map([[player.id, { ...idle, ...input }]]));
@@ -1189,7 +1270,7 @@ describe('barrels', () => {
   /** A player in a bedrock corridor, with barrels at these distances to the right, in tiles. */
   function setUp(...distances: number[]) {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
     for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
     sim.npcs = [];
@@ -1324,7 +1405,7 @@ describe('npcs', () => {
   /** A player with one npc standing three tiles to the right, in the open. */
   function setUp() {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE);
     const ty = Math.floor(player.y / TILE_SIZE);
     for (const prop of [...sim.world.props]) sim.world.damageProp(prop, 999);
@@ -1546,7 +1627,7 @@ describe('npcs', () => {
 
     it('fear only the player who frightened them, and each player separately', () => {
       const { sim, house, player, isHiding, wait, npc, at } = setUpHiding();
-      const friend = sim.addPlayer({ x: (house.x + 1.5) * TILE_SIZE, y: (house.y + 2.5) * TILE_SIZE });
+      const friend = withGun(sim.addPlayer({ x: (house.x + 1.5) * TILE_SIZE, y: (house.y + 2.5) * TILE_SIZE }));
       wait(200);
       expect(isHiding()).toBe(true);
       expect(npc.fears.map(({ playerId }) => playerId)).toEqual([player.id]);
@@ -1569,7 +1650,7 @@ describe('npcs', () => {
     it('know who was behind a fish, a rocket or a barrel', () => {
       for (const means of ['fishGrenade', 'rocketLauncher', 'barrel'] as const) {
         const { sim, world, player, npc, at, wait, tx, ty } = setUpYard(means === 'fishGrenade' ? 7 : 13, 0);
-        sim.addPlayer(at(0, 8));
+        withGun(sim.addPlayer(at(0, 8)));
         if (means === 'barrel') world.addProp('barrel', tx + 8, ty);
         if (means === 'rocketLauncher') world.set(tx + 9, ty, Tile.Bedrock);
         player.weapon = means === 'barrel' ? 'rocketLauncher' : means;
@@ -1598,7 +1679,7 @@ describe('npcs', () => {
       expect(npc.fearTicks).toBe(0);
       expect(npc.danger).toBeNull();
       // And then a player who does nothing is nothing to worry about.
-      sim.addPlayer({ x: npc.x + 20, y: npc.y });
+      withGun(sim.addPlayer({ x: npc.x + 20, y: npc.y }));
       wait(60);
       expect(npc.isPanicking).toBe(false);
     });
@@ -1648,7 +1729,7 @@ describe('fish grenade', () => {
   /** A player holding a fish, in a big empty room with nobody else in it. */
   function setUp() {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     player.weapon = 'fishGrenade';
     const tx = Math.floor(player.x / TILE_SIZE);
     const ty = Math.floor(player.y / TILE_SIZE);
@@ -1746,7 +1827,7 @@ describe('Simulation', () => {
   it('stops players flush against walls in every direction', () => {
     for (const [moveX, moveY] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const sim = new Simulation(1);
-      const player = sim.addPlayer();
+      const player = withGun(sim.addPlayer());
       const tx = Math.floor(player.x / TILE_SIZE);
       const ty = Math.floor(player.y / TILE_SIZE);
       sim.world.set(tx + moveX, ty + moveY, Tile.Bedrock);
@@ -1760,7 +1841,7 @@ describe('Simulation', () => {
 
   it('lets players shoot through destructible walls', () => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const ty = Math.floor(player.y / TILE_SIZE);
     sim.world.set(tx, ty, Tile.Dirt);
@@ -1774,7 +1855,7 @@ describe('Simulation', () => {
     /** A player with a closed door directly to the right. */
     function setUp() {
       const sim = new Simulation(1);
-      const player = sim.addPlayer();
+      const player = withGun(sim.addPlayer());
       const tx = Math.floor(player.x / TILE_SIZE) + 1;
       const ty = Math.floor(player.y / TILE_SIZE);
       sim.world.set(tx, ty, Tile.Door);
@@ -1832,7 +1913,7 @@ describe('Simulation', () => {
 
   it('breaks windows with a single shot', () => {
     const sim = new Simulation(1);
-    const player = sim.addPlayer();
+    const player = withGun(sim.addPlayer());
     const tx = Math.floor(player.x / TILE_SIZE) + 1;
     const ty = Math.floor(player.y / TILE_SIZE);
     sim.world.set(tx, ty, Tile.Window);
@@ -1843,8 +1924,8 @@ describe('Simulation', () => {
 
   it('moves two players independently', () => {
     const sim = new Simulation(1);
-    const a = sim.addPlayer();
-    const b = sim.addPlayer();
+    const a = withGun(sim.addPlayer());
+    const b = withGun(sim.addPlayer());
     const startX = b.x;
     sim.step(new Map([[a.id, { ...idle, moveX: 1 }]]));
     expect(a.x).toBeGreaterThan(startX);

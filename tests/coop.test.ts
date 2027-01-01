@@ -81,10 +81,10 @@ describe('co-op', () => {
     guest.advance({ ...idle, moveX: 1 });
     for (let i = 0; i < 3; i++) host.advance(idle);
     expect(theirs.x).toBeGreaterThan(x);
-    expect(theirs.weapon).toBe('rocketLauncher');
+    expect(theirs.weapon).toBe('gun');
     catchUp(host, guest);
     expect(guest.me).toEqual(theirs);
-    expect(host.me.weapon).toBe('gun');
+    expect(host.me.weapon).toBe('fists');
   });
 
   it('stops a guest who goes quiet, and ignores nonsense from them', () => {
