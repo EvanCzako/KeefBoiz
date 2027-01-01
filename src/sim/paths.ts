@@ -1,3 +1,4 @@
+import { MinHeap } from './heap';
 import type { Layout } from './layout';
 import { PROP_TYPES } from './props';
 import type { Rng } from './rng';
@@ -141,43 +142,19 @@ function easiestWays(
 ): Int32Array {
   const next = new Int32Array(walkable.length).fill(-1);
   const total = new Float64Array(walkable.length).fill(Infinity);
-  // A binary heap of tiles, cheapest first.
-  const heap: [total: number, tile: number][] = [];
-  const push = (entry: [number, number]) => {
-    let i = heap.push(entry) - 1;
-    for (let parent = (i - 1) >> 1; i > 0 && heap[parent][0] > entry[0]; parent = (i - 1) >> 1) {
-      heap[i] = heap[parent];
-      heap[parent] = entry;
-      i = parent;
-    }
-  };
-  const pop = (): [number, number] => {
-    const top = heap[0];
-    const last = heap.pop()!;
-    if (heap.length === 0) return top;
-    let i = 0;
-    for (;;) {
-      let child = i * 2 + 1;
-      if (child + 1 < heap.length && heap[child + 1][0] < heap[child][0]) child++;
-      if (child >= heap.length || heap[child][0] >= last[0]) break;
-      heap[i] = heap[child];
-      i = child;
-    }
-    heap[i] = last;
-    return top;
-  };
+  const heap = new MinHeap();
 
   next[start] = start;
   total[start] = 0;
-  push([0, start]);
-  while (heap.length > 0) {
-    const [soFar, i] = pop();
+  heap.push(0, start);
+  while (heap.size > 0) {
+    const [soFar, i] = heap.pop();
     if (soFar > total[i]) continue; // a cheaper way turned up since
     for (const n of neighbours(i)) {
       if (!walkable[n] || soFar + cost[n] >= total[n]) continue;
       total[n] = soFar + cost[n];
       next[n] = i;
-      push([total[n], n]);
+      heap.push(total[n], n);
     }
   }
   return next;

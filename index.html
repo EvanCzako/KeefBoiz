@@ -13,6 +13,11 @@
         color: #e8e0d0; text-shadow: 1px 1px 0 #000;
       }
       #hearts { display: block; height: 24px; margin: 4px 0; image-rendering: pixelated; }
+      #minimap {
+        position: fixed; right: 12px; bottom: 12px; width: 192px; pointer-events: none;
+        border: 2px solid #0f0b14; outline: 1px solid #5a5068; opacity: 0.88; image-rendering: pixelated;
+      }
+      #minimap[hidden] { display: none; }
       #coop { margin-top: 6px; }
       #coop-menu { display: flex; gap: 8px; pointer-events: auto; width: max-content; }
       #coop-menu[hidden] { display: none; }
@@ -30,7 +35,7 @@
   <body>
     <div id="game"></div>
     <div id="hud">
-      <div>WASD / arrows: move &middot; mouse: aim + shoot &middot; Q: switch weapon &middot; E: use door / lamp / chair / bed / bath / fridge / TV &middot; R: new map</div>
+      <div>WASD / arrows: move &middot; mouse: aim + shoot &middot; Q: switch weapon &middot; E: use door / lamp / chair / bed / bath / fridge / TV &middot; M: minimap &middot; R: new map</div>
       <canvas id="hearts" role="img"></canvas>
       <div>weapon: <span id="weapon"></span></div>
       <div>seed <span id="seed"></span></div>
@@ -45,6 +50,7 @@
         <div id="coop-status" role="status"></div>
       </div>
     </div>
+    <canvas id="minimap" role="img" aria-label="Minimap"></canvas>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

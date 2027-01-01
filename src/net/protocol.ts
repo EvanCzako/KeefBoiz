@@ -23,7 +23,7 @@ export type HostMessage =
 
 export type GuestMessage = { type: 'input'; input: PlayerInput };
 
-type NpcState = [id: number, x: number, y: number, facing: number, hp: number, panic: number, nausea: number, retch: number];
+type NpcState = [id: number, x: number, y: number, facing: number, hp: number, isPanicking: boolean, nausea: number, retch: number];
 
 /** Everything that moves. Complete each time, so there's nothing to keep track of. */
 export interface Snapshot {
@@ -48,8 +48,8 @@ const round = (value: number) => Math.round(value * 100) / 100;
 export function takeSnapshot(sim: Simulation): Snapshot {
   const { tick, players, bullets, grenades, looseBarrels, thrownSaws, gasClouds } = sim;
   const npcs = sim.npcs.map(
-    ({ id, x, y, facing, hp, panicTicks, sickness }): NpcState =>
-      [id, round(x), round(y), round(facing), hp, panicTicks, sickness.nauseaTicks, sickness.retchTicks],
+    ({ id, x, y, facing, hp, isPanicking, sickness }): NpcState =>
+      [id, round(x), round(y), round(facing), hp, isPanicking, sickness.nauseaTicks, sickness.retchTicks],
   );
   // Copied, so that a message still waiting to be read doesn't change.
   return structuredClone({ tick, players, npcs, bullets, grenades, looseBarrels, thrownSaws, gasClouds });
@@ -66,11 +66,11 @@ export function applySnapshot(sim: Simulation, snapshot: Snapshot): void {
   sim.gasClouds = merge(sim.gasClouds, snapshot.gasClouds);
 
   const npcs = new Map(sim.npcs.map((npc) => [npc.id, npc]));
-  sim.npcs = snapshot.npcs.flatMap(([id, x, y, facing, hp, panicTicks, nauseaTicks, retchTicks]): Npc[] => {
+  sim.npcs = snapshot.npcs.flatMap(([id, x, y, facing, hp, isPanicking, nauseaTicks, retchTicks]): Npc[] => {
     const npc = npcs.get(id);
     if (!npc) return [];
     Object.assign(npc.sickness, { nauseaTicks, retchTicks });
-    return [Object.assign(npc, { x, y, facing, hp, panicTicks })];
+    return [Object.assign(npc, { x, y, facing, hp, isPanicking })];
   });
 }
 

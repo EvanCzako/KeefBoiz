@@ -13,6 +13,7 @@ import { barrelFlameTexture, campfireTexture, switchTexture, propTexture, tvText
 import { Ambience } from './Ambience';
 import { isInLampReach, paintRoomLight, type RoomLight } from './roomLight';
 import { showHearts } from './hearts';
+import { Minimap } from './Minimap';
 import { Darkness, type Glow } from './Darkness';
 import { GasView } from './GasView';
 import { GrenadeView } from './GrenadeView';
@@ -153,6 +154,7 @@ export class GameScene extends Phaser.Scene {
   /** Fading light from explosions. */
   private flashes!: Set<Phaser.GameObjects.Image>;
   private ambience!: Ambience;
+  private minimap!: Minimap;
   /** Indoor lights that have to be worked out again. */
   private staleRoomLights!: Set<PropView>;
   /** Where each character last disturbed a plant. */
@@ -207,6 +209,7 @@ export class GameScene extends Phaser.Scene {
     this.showSeed(this.sim.seed);
 
     this.night = isNight(this.sim.seed);
+    this.minimap = new Minimap(this.sim.world);
     this.createMap();
     this.layRugs();
     this.debris = new Map([...WALL_TILES, ...PROP_KINDS].map((source) => [source, this.createDebris(source)]));
@@ -250,6 +253,7 @@ export class GameScene extends Phaser.Scene {
     this.clicked = false;
     this.input.on('pointerdown', () => (this.clicked = true));
     keyboard.on('keydown-R', onNewMapKey);
+    keyboard.on('keydown-M', (event: KeyboardEvent) => event.repeat || this.minimap.toggle());
   }
 
   override update(time: number, delta: number): void {
@@ -272,6 +276,7 @@ export class GameScene extends Phaser.Scene {
     this.fade();
     showHearts(this.me.hp);
     this.drawEntities(this.accumulator / TICK_MS, delta);
+    this.minimap.draw(this.sim.players, this.me, this.sim.npcs, this.cameras.main.worldView);
     this.animateLights(time);
     this.animateWater(time);
     this.swayPlants(time);
@@ -592,6 +597,7 @@ export class GameScene extends Phaser.Scene {
 
   /** For when a tile opens up: its neighbours' edges and shadows change too. */
   private refreshAround(tx: number, ty: number): void {
+    this.minimap.refresh(tx, ty);
     this.refreshTile(tx, ty);
     this.refreshTile(tx, ty - 1);
     this.refreshTile(tx + 1, ty);
@@ -687,6 +693,7 @@ export class GameScene extends Phaser.Scene {
     view.flame?.image.destroy();
     for (const light of view.lights) light.destroy();
     this.props.delete(id);
+    this.minimap.refresh(view.prop.tx, view.prop.ty);
   }
 
   private createPuffs(texture: string, { speed, lifespan }: { speed: number; lifespan: number }): Emitter {

@@ -1,8 +1,8 @@
 import type Phaser from 'phaser';
-import { isOutdoors, isWindow, TILE_SIZE, type World } from '../sim/world';
+import { isOutdoors, isWindow, Tile, TILE_SIZE, type World } from '../sim/world';
 
 // Light from a floor lamp, open fridge or sconce. Walls and closed doors stop it, but it gets out through
-// windows, open doors and holes, and spills across the ground outside.
+// windows, open doors and holes, and spills across the ground outside. It sinks a little way into rock.
 
 const LAMP_X = 128; // how far the lamp itself lights, px
 const LAMP_Y = 100;
@@ -11,11 +11,18 @@ const SPILL_WIDTH = 7; // half of it, at the window; it widens further out
 const SPILL_STRENGTH = 0.85;
 const REACH_X = LAMP_X + 24; // of the whole picture
 const REACH_Y = LAMP_Y + 32;
+const ROCK_DEPTH = 26; // how far light sinks into rock before it's gone, px
 const BLOCK = 2; // worked out in squares of this many pixels
+const COLUMNS = (REACH_X * 2) / BLOCK;
+const ROWS = (REACH_Y * 2) / BLOCK;
 const RAY_STEP = 3; // px
 const BANDS = 12;
 
+const Material = { Open: 0, Rock: 1, House: 2 } as const;
+
 const DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
+
+const isRock = (tile: Tile) => tile === Tile.Dirt || tile === Tile.Stone || tile === Tile.Bedrock;
 
 const blocksLight = (world: World, tx: number, ty: number) => world.isSolid(tx, ty) && !isWindow(world.get(tx, ty));
 
@@ -47,7 +54,7 @@ export function paintRoomLight(scene: Phaser.Scene, key: string, world: World, l
   };
   const canSeeTile = (tx: number, ty: number) => canSee((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE);
 
-  // Walls and windows are lit a whole tile at a time, if the light reaches any open tile beside them.
+  // The walls and windows of houses are lit a whole tile at a time, if the light reaches any open tile beside them.
   const litWalls = new Map<number, boolean>();
   const isWallLit = (tx: number, ty: number): boolean => {
     const id = ty * world.width + tx;
@@ -81,26 +88,77 @@ export function paintRoomLight(scene: Phaser.Scene, key: string, world: World, l
   const ctx = texture.getContext();
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = '#ffffff';
-  for (let row = 0; row < height; row += BLOCK) {
-    for (let column = 0; column < width; column += BLOCK) {
-      const dx = column + BLOCK / 2 - REACH_X;
-      const dy = row + BLOCK / 2 - REACH_Y;
+  const brightness = new Float32Array(COLUMNS * ROWS);
+  const material = new Uint8Array(COLUMNS * ROWS); // all open to begin with
+  for (let row = 0; row < ROWS; row++) {
+    for (let column = 0; column < COLUMNS; column++) {
+      const dx = (column + 0.5) * BLOCK - REACH_X;
+      const dy = (row + 0.5) * BLOCK - REACH_Y;
       const [x, y] = [centreX + dx, centreY + dy];
-      const isWall = world.isSolid(toTile(x), toTile(y));
+      const [tx, ty] = [toTile(x), toTile(y)];
+      const i = row * COLUMNS + column;
+      if (isRock(world.get(tx, ty))) {
+        material[i] = Material.Rock;
+        continue;
+      }
+      const isWall = world.isSolid(tx, ty);
       const distance = Math.hypot(dx / LAMP_X, dy / LAMP_Y) / reach;
-      let brightness = 0;
-      if (distance < 1 && (isWall ? isWallLit(toTile(x), toTile(y)) : canSee(x, y))) brightness = (1 - distance) ** 0.8;
-      if (!isWall) brightness = Math.max(brightness, spillAt(x, y));
+      if (distance < 1 && (isWall ? isWallLit(tx, ty) : canSee(x, y))) brightness[i] = (1 - distance) ** 0.8;
+      if (isWall) material[i] = Material.House;
+      else brightness[i] = Math.max(brightness[i], spillAt(x, y));
+    }
+  }
+  sinkIntoRock(brightness, material);
 
-      const dither = ((column + row) / BLOCK) % 2 === 0 ? 0.25 : -0.25;
-      const level = Math.min(BANDS, Math.floor(brightness * BANDS + 0.5 + dither));
+  for (let row = 0; row < ROWS; row++) {
+    for (let column = 0; column < COLUMNS; column++) {
+      const dither = (column + row) % 2 === 0 ? 0.25 : -0.25;
+      const level = Math.min(BANDS, Math.floor(brightness[row * COLUMNS + column] * BANDS + 0.5 + dither));
       if (level <= 0) continue;
       ctx.globalAlpha = level / BANDS;
-      ctx.fillRect(column, row, BLOCK, BLOCK);
+      ctx.fillRect(column * BLOCK, row * BLOCK, BLOCK, BLOCK);
     }
   }
   ctx.globalAlpha = 1;
   texture.refresh();
+}
+
+/**
+ * Lights up rock by how far it is from the nearest lit ground. Lighting whole tiles,
+ * as for houses, would make the edge of the light a staircase.
+ */
+function sinkIntoRock(brightness: Float32Array, material: Uint8Array): void {
+  // Spreads outwards from the lit ground, with each square remembering where its light came from.
+  const source = new Int32Array(brightness.length).fill(-1);
+  const distance = new Float64Array(brightness.length).fill(Infinity);
+  const queue: number[] = [];
+  for (let i = 0; i < brightness.length; i++) {
+    if (material[i] !== Material.Open || brightness[i] <= 0) continue;
+    source[i] = i;
+    distance[i] = 0;
+    queue.push(i);
+  }
+  for (const i of queue) {
+    const from = source[i];
+    const [fromColumn, fromRow] = [from % COLUMNS, Math.floor(from / COLUMNS)];
+    const [column, row] = [i % COLUMNS, Math.floor(i / COLUMNS)];
+    for (let y = Math.max(0, row - 1); y <= Math.min(ROWS - 1, row + 1); y++) {
+      for (let x = Math.max(0, column - 1); x <= Math.min(COLUMNS - 1, column + 1); x++) {
+        const n = y * COLUMNS + x;
+        if (material[n] !== Material.Rock) continue;
+        const depth = Math.hypot(x - fromColumn, y - fromRow) * BLOCK;
+        if (depth >= ROCK_DEPTH || depth >= distance[n]) continue;
+        distance[n] = depth;
+        source[n] = from;
+        queue.push(n);
+      }
+    }
+  }
+  for (let i = 0; i < brightness.length; i++) {
+    if (material[i] !== Material.Rock || source[i] < 0) continue;
+    const left = 1 - distance[i] / ROCK_DEPTH;
+    brightness[i] = brightness[source[i]] * left * left * (3 - 2 * left);
+  }
 }
 
 /** Where light leaves the lamp's building, and which way it's heading. */

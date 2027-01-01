@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { isNight } from '../src/sim/daylight';
 import { generateMap } from '../src/sim/generate';
 import { NPC_MAX_HP } from '../src/sim/npcs';
+import { canSee } from '../src/sim/navigate';
 import { FAINT_TICKS, PLAYER_MAX_HP } from '../src/sim/health';
 import { isBench, otherHalf, facingStep, groundTile, isFurniture, isLamp, PROP_TYPES } from '../src/sim/props';
 import { isResting, Simulation, type PlayerInput, type SimEvent } from '../src/sim/simulation';
@@ -930,7 +931,7 @@ describe('health', () => {
 
   it('is lost a little at a time to gas, and comes back after a while out of trouble', () => {
     const { sim, player, step } = setUp();
-    sim.gasClouds.push({ id: -1, x: player.x, y: player.y, ticksLeft: 120 });
+    sim.gasClouds.push({ id: -1, ownerId: null, x: player.x, y: player.y, ticksLeft: 120 });
     step({}, 120);
     expect(player.hp).toBeLessThan(PLAYER_MAX_HP);
     expect(player.hp).toBeGreaterThan(PLAYER_MAX_HP / 2);
@@ -1330,7 +1331,7 @@ describe('npcs', () => {
     for (let y = -4; y <= 4; y++) for (let x = -1; x <= 20; x++) sim.world.set(tx + x, ty + y, Tile.Floor);
     const npc = sim.npcs[0];
     sim.npcs = [npc];
-    Object.assign(npc, { x: player.x + 48, y: player.y, moveX: 0, moveY: 0, ticksUntilDecision: 1000 });
+    Object.assign(npc, { x: player.x + 48, y: player.y, route: [], ticksUntilDecision: 1000 });
     const shoot = (ticks: number) => {
       const events = sim.step(new Map([[player.id, { ...idle, fire: true }]]));
       for (let i = 0; i < ticks; i++) events.push(...sim.step(new Map()));
@@ -1344,7 +1345,287 @@ describe('npcs', () => {
     const events = shoot(60);
     expect(events.some((e) => e.type === 'npcHurt')).toBe(true);
     expect(npc.hp).toBe(NPC_MAX_HP - 1);
-    expect(npc.x - player.x).toBeGreaterThan(80);
+    expect(Math.hypot(npc.x - player.x, npc.y - player.y)).toBeGreaterThan(80);
+  });
+
+  /** As above, in a clearing walled off from the rest of the map, with the npc's position measured in tiles from the player. */
+  function setUpYard(npcX: number, npcY: number) {
+    const { sim, player, npc } = setUp();
+    const { world } = sim;
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+    for (let y = -12; y <= 12; y++) {
+      for (let x = -4; x <= 24; x++) {
+        const isEdge = Math.abs(y) === 12 || x === -4 || x === 24;
+        world.set(tx + x, ty + y, isEdge ? Tile.Bedrock : Tile.Floor);
+      }
+    }
+    for (const prop of [...world.props]) world.removeProp(prop);
+    world.buildings.length = 0;
+    world.rooms.length = 0;
+    const at = (x: number, y: number) => ({ x: (tx + x + 0.5) * TILE_SIZE, y: (ty + y + 0.5) * TILE_SIZE });
+    Object.assign(npc, at(npcX, npcY), { home: { ...at(npcX, npcY), radius: 80 }, house: null });
+    /** A plain house with its door in the middle of the bottom wall. */
+    const build = (x: number, y: number) => {
+      const house = { x: tx + x, y: ty + y, width: 7, height: 6 };
+      for (let j = 0; j < 6; j++) {
+        for (let i = 0; i < 7; i++) {
+          const isWall = i === 0 || j === 0 || i === 6 || j === 5;
+          world.set(house.x + i, house.y + j, isWall ? Tile.Brick : Tile.WoodFloor);
+        }
+      }
+      const door = { tx: house.x + 3, ty: house.y + 5 };
+      world.set(door.tx, door.ty, Tile.Door);
+      world.buildings.push(house);
+      return { house, door };
+    };
+    const wait = (ticks: number) => {
+      const events: SimEvent[] = [];
+      for (let i = 0; i < ticks; i++) events.push(...sim.step(new Map()));
+      return events;
+    };
+    const fire = (aim: number) => sim.step(new Map([[player.id, { ...idle, fire: true, aim }]]));
+    const tile = () => [Math.floor(npc.x / TILE_SIZE), Math.floor(npc.y / TILE_SIZE)] as const;
+    return { sim, world, player, npc, at, build, wait, fire, tile, tx, ty };
+  }
+
+  it('hide in a house with the door shut when they hear a shot, then go home', () => {
+    const { world, npc, build, wait, fire, tile } = setUpYard(5, 3);
+    const { house, door } = build(10, -5);
+    fire(Math.PI); // the other way
+    wait(360);
+    expect(contains(house, ...tile())).toBe(true);
+    expect(world.get(door.tx, door.ty)).toBe(Tile.Door);
+    expect(npc.hp).toBe(NPC_MAX_HP);
+    wait(2400);
+    expect(world.buildingAt(...tile())).toBeUndefined();
+    expect(Math.hypot(npc.x - npc.home.x, npc.y - npc.home.y)).toBeLessThan(npc.home.radius + 8);
+    expect(world.get(door.tx, door.ty)).toBe(Tile.Door);
+  });
+
+  it('give some villagers a house near them, and leave others without', () => {
+    let housed = 0;
+    let unhoused = 0;
+    for (const seed of SEEDS.slice(0, 30)) {
+      const { npcs, world } = new Simulation(seed);
+      for (const { house, home } of npcs) {
+        if (!house) {
+          unhoused++;
+          continue;
+        }
+        housed++;
+        expect(world.buildings).toContain(house);
+        expect(npcs.filter((other) => other.house === house).length).toBeLessThanOrEqual(2);
+        const middle = { x: (house.x + house.width / 2) * TILE_SIZE, y: (house.y + house.height / 2) * TILE_SIZE };
+        expect(Math.hypot(middle.x - home.x, middle.y - home.y)).toBeLessThanOrEqual(home.radius);
+      }
+    }
+    expect(housed).toBeGreaterThan(unhoused / 2);
+    expect(unhoused).toBeGreaterThan(housed / 3);
+  });
+
+  it('stay in or around their own house until it is wrecked', () => {
+    const { world, npc, build, wait, tile } = setUpYard(5, 3);
+    const { house } = build(10, -5);
+    const other = build(1, -9).house;
+    npc.house = house;
+    npc.ticksUntilDecision = 0;
+    let [inside, outside] = [0, 0];
+    wait(1200);
+    for (let i = 0; i < 400; i++) {
+      wait(60);
+      expect(contains(other, ...tile())).toBe(false);
+      if (contains(house, ...tile())) inside++;
+      else outside++;
+      const centre = { x: (house.x + 3.5) * TILE_SIZE, y: (house.y + 3) * TILE_SIZE };
+      expect(Math.hypot(npc.x - centre.x, npc.y - centre.y)).toBeLessThan(10 * TILE_SIZE);
+    }
+    expect(inside).toBeGreaterThan(80);
+    expect(outside).toBeGreaterThan(40);
+
+    // One hole isn't enough to move out.
+    world.set(house.x, house.y + 2, Tile.WoodFloor);
+    wait(3000);
+    expect(npc.house).toBe(house);
+    for (let i = 0; i < 7; i++) world.set(house.x + i, house.y, Tile.WoodFloor);
+    wait(3000);
+    expect(npc.house).toBeNull();
+    for (let i = 0; i < 50; i++) {
+      wait(60);
+      expect(contains(house, ...tile())).toBe(false);
+    }
+  });
+
+  it('shelter in the nearest house when their own is too far off', () => {
+    const { npc, build, wait, fire, tile } = setUpYard(5, 3);
+    const own = build(16, -10).house;
+    const near = build(7, -3).house;
+    npc.house = own;
+    fire(Math.PI);
+    wait(360);
+    expect(contains(near, ...tile())).toBe(true);
+    expect(npc.house).toBe(own);
+  });
+
+  it('do not hide in a house with a hole in it', () => {
+    const { world, build, wait, fire, tile } = setUpYard(5, 3);
+    const { house } = build(10, -5);
+    world.set(house.x, house.y + 2, Tile.WoodFloor);
+    fire(Math.PI);
+    wait(360);
+    expect(contains(house, ...tile())).toBe(false);
+  });
+
+  it('get out of sight if there is no house, even if that means going round something', () => {
+    const { world, player, npc, wait, fire, tx, ty } = setUpYard(4, 0);
+    for (let y = -6; y <= 6; y++) world.set(tx + 9, ty + y, Tile.Stone);
+    fire(Math.PI);
+    wait(300);
+    expect(canSee(world, npc, player)).toBe(false);
+    expect(npc.isPanicking).toBe(false);
+  });
+
+  it('leave a house if the danger follows them in', () => {
+    const { player, npc, build, wait, fire, tile } = setUpYard(5, 3);
+    const { house } = build(10, -5);
+    fire(Math.PI);
+    wait(360);
+    expect(contains(house, ...tile())).toBe(true);
+    const inside = { x: (house.x + 1.5) * TILE_SIZE, y: (house.y + 1.5) * TILE_SIZE };
+    Object.assign(player, inside);
+    npc.x = (house.x + 5.5) * TILE_SIZE;
+    fire(-Math.PI / 2);
+    wait(240);
+    expect(contains(house, ...tile())).toBe(false);
+  });
+
+  describe('while frightened', () => {
+    /** A villager hiding in a house, and ways to move the player about without a sound. */
+    function setUpHiding() {
+      const yard = setUpYard(5, 3);
+      const { house, door } = yard.build(10, -5);
+      yard.fire(Math.PI);
+      yard.wait(300);
+      expect(contains(house, ...yard.tile())).toBe(true);
+      const putPlayer = (tx: number, ty: number) => Object.assign(yard.player, { x: (tx + 0.5) * TILE_SIZE, y: (ty + 0.5) * TILE_SIZE });
+      const isHiding = () => contains(house, ...yard.tile());
+      return { ...yard, house, door, putPlayer, isHiding };
+    }
+
+    it('run out of a house that a player quietly walks into', () => {
+      for (const [x, y] of [[1, 1], [3, 2], [5, 4], [3, 4]]) {
+        const { house, putPlayer, isHiding, wait, npc, player } = setUpHiding();
+        putPlayer(house.x + x, house.y + y);
+        wait(200);
+        expect(isHiding(), `player at ${x},${y}`).toBe(false);
+        expect(Math.hypot(npc.x - player.x, npc.y - player.y)).toBeGreaterThan(5 * TILE_SIZE);
+      }
+    });
+
+    it('back away from a player in the doorway, and get out once there is room', () => {
+      const { world, house, door, putPlayer, isHiding, wait, npc, player } = setUpHiding();
+      world.toggleDoor(door.tx, door.ty);
+      putPlayer(door.tx, door.ty);
+      for (let i = 0; i < 20; i++) {
+        wait(10);
+        expect(isHiding()).toBe(true);
+      }
+      expect(Math.hypot(npc.x - player.x, npc.y - player.y)).toBeGreaterThan(3 * TILE_SIZE);
+      putPlayer(house.x + 1, house.y + 2);
+      wait(200);
+      expect(isHiding()).toBe(false);
+    });
+
+    it('stay put if a player only looks in through the window', () => {
+      const { world, house, putPlayer, isHiding, wait, npc } = setUpHiding();
+      for (let y = 1; y < 5; y++) world.set(house.x, house.y + y, Tile.Window);
+      putPlayer(house.x - 2, house.y + 2);
+      wait(1500);
+      expect(isHiding()).toBe(true);
+      expect(npc.fearTicks).toBeGreaterThan(0);
+    });
+
+    it('fear only the player who frightened them, and each player separately', () => {
+      const { sim, house, player, isHiding, wait, npc, at } = setUpHiding();
+      const friend = sim.addPlayer({ x: (house.x + 1.5) * TILE_SIZE, y: (house.y + 2.5) * TILE_SIZE });
+      wait(200);
+      expect(isHiding()).toBe(true);
+      expect(npc.fears.map(({ playerId }) => playerId)).toEqual([player.id]);
+
+      // Until the friend does something too.
+      sim.step(new Map([[friend.id, { ...idle, fire: true, aim: -Math.PI / 2 }]]));
+      wait(200);
+      expect(isHiding()).toBe(false);
+      expect(npc.fears.map(({ playerId }) => playerId)).toContain(friend.id);
+
+      // They get over the one they haven't seen, while still afraid of the other.
+      npc.fears = [{ playerId: player.id, ticksLeft: 5 }, { playerId: friend.id, ticksLeft: 500 }];
+      Object.assign(player, at(0, 0));
+      Object.assign(friend, at(-2, -10));
+      Object.assign(npc, at(22, 10), { route: [], isPanicking: false, reactTicks: 0, fearTicks: 500, danger: at(-2, -10) });
+      wait(10);
+      expect(npc.fears.map(({ playerId }) => playerId)).not.toContain(player.id);
+    });
+
+    it('know who was behind a fish, a rocket or a barrel', () => {
+      for (const means of ['fishGrenade', 'rocketLauncher', 'barrel'] as const) {
+        const { sim, world, player, npc, at, wait, tx, ty } = setUpYard(means === 'fishGrenade' ? 7 : 13, 0);
+        sim.addPlayer(at(0, 8));
+        if (means === 'barrel') world.addProp('barrel', tx + 8, ty);
+        if (means === 'rocketLauncher') world.set(tx + 9, ty, Tile.Bedrock);
+        player.weapon = means === 'barrel' ? 'rocketLauncher' : means;
+        sim.step(new Map([[player.id, { ...idle, fire: true }]]));
+        npc.fears = []; // in case they noticed the shot itself
+        for (let i = 0; i < 240 && npc.fears.length === 0; i++) wait(1);
+        expect(npc.fears.map(({ playerId }) => playerId), means).toEqual([player.id]);
+      }
+    });
+
+    it('keep running from a player who follows them, then calm down once left alone', () => {
+      const { world, sim, player, npc, wait, fire, tx, ty } = setUpYard(4, 0);
+      for (let y = -6; y <= 6; y++) world.set(tx + 9, ty + y, Tile.Stone);
+      fire(Math.PI);
+      wait(300);
+      for (let i = 0; i < 4; i++) {
+        // Walk up to wherever they've gone.
+        const before = { x: npc.x, y: npc.y };
+        const beside = [[-3, 0], [3, 0], [0, -3], [0, 3]].map(([dx, dy]) => ({ x: before.x + dx * TILE_SIZE, y: before.y + dy * TILE_SIZE }));
+        Object.assign(player, beside.find((spot) => canSee(world, before, spot) && !world.isSolid(Math.floor(spot.x / TILE_SIZE), Math.floor(spot.y / TILE_SIZE))));
+        wait(150);
+        expect(Math.hypot(npc.x - before.x, npc.y - before.y)).toBeGreaterThan(2 * TILE_SIZE);
+      }
+      sim.removePlayer(player.id);
+      wait(1000);
+      expect(npc.fearTicks).toBe(0);
+      expect(npc.danger).toBeNull();
+      // And then a player who does nothing is nothing to worry about.
+      sim.addPlayer({ x: npc.x + 20, y: npc.y });
+      wait(60);
+      expect(npc.isPanicking).toBe(false);
+    });
+  });
+
+  it('notice someone else being hurt only if they can see it', () => {
+    for (const isHidden of [false, true]) {
+      const { sim, world, npc, at, tx, ty, wait } = setUpYard(12, 0);
+      if (isHidden) for (let y = -11; y <= 11; y++) world.set(tx + 10, ty + y, Tile.Stone);
+      const victim = structuredClone({ ...npc, ...at(8, 0), id: 999, hp: 1 });
+      victim.sickness.nauseaTicks = 0;
+      sim.npcs.push(victim);
+      sim.thrownSaws.push({ id: 998, ownerId: null, ...at(8, 0), vx: 0.2, vy: 0, ticksLeft: 2, isBloody: false, hitIds: [npc.id] });
+      sim.tick = 1; // noises that go on for a while are only heard every few ticks, and this isn't one
+      const events = sim.step(new Map());
+      sim.thrownSaws = [];
+      expect(events.some((e) => e.type === 'npcDied')).toBe(true);
+      wait(40);
+      expect(npc.isPanicking).toBe(!isHidden);
+    }
+  });
+
+  it('take no notice of shots a long way off', () => {
+    const { npc, wait, fire } = setUpYard(22, 9);
+    fire(Math.PI);
+    wait(40);
+    expect(npc.danger).toBeNull();
   });
 
   it('die when their health runs out', () => {
@@ -1413,7 +1694,7 @@ describe('fish grenade', () => {
 
   it('hurts npcs and makes them stop to vomit', () => {
     const { sim, player, npc, run } = setUp();
-    Object.assign(npc, { x: player.x + 100, y: player.y, moveX: 0, moveY: 0, ticksUntilDecision: 1000 });
+    Object.assign(npc, { x: player.x + 100, y: player.y, route: [], ticksUntilDecision: 1000 });
     sim.npcs = [npc];
     run(1, { fire: true });
     const events = run(400);
@@ -1428,7 +1709,7 @@ describe('fish grenade', () => {
 
   it('makes players sick too, and too busy retching to attack', () => {
     const { sim, player, run } = setUp();
-    sim.gasClouds.push({ id: 999, x: player.x, y: player.y, ticksLeft: 400 });
+    sim.gasClouds.push({ id: 999, ownerId: null, x: player.x, y: player.y, ticksLeft: 400 });
     expect(run(200).some((e) => e.type === 'vomited')).toBe(true);
     player.weapon = 'gun';
     player.sickness.retchTicks = 20;

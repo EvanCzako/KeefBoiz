@@ -105,7 +105,7 @@ describe('co-op', () => {
     const { guest, joined } = play(host);
     const kinds = new Set<string>();
     for (const player of host.sim.players) Object.assign(player, { hp: 1 });
-    host.sim.looseBarrels.push({ id: -1, x: host.me.x, y: host.me.y, vx: 0, vy: 0, heading: 0, spin: 0, hp: 0, ticksLeft: 1 });
+    host.sim.looseBarrels.push({ id: -1, ownerId: null, x: host.me.x, y: host.me.y, vx: 0, vy: 0, heading: 0, spin: 0, hp: 0, ticksLeft: 1 });
     for (let i = 0; i < 300 && !guest.sim.isOver; i++) {
       if (!host.sim.isOver) host.advance(idle);
       for (const { type } of guest.advance(idle)) kinds.add(type);

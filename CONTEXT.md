@@ -14,7 +14,7 @@ npm test        # Vitest, takes a few seconds
 npm run build   # type check, then build to dist/
 ```
 
-**Controls:** WASD or arrows move, mouse aims and shoots (hold to keep firing), Q switches weapon, E uses the nearest door, lamp, chair, toilet, bed, bath, fridge, outhouse, TV or radio, R makes a new map.
+**Controls:** WASD or arrows move, mouse aims and shoots (hold to keep firing), Q switches weapon, E uses the nearest door, lamp, chair, toilet, bed, bath, fridge, outhouse, TV or radio, M hides or shows the minimap, R makes a new map.
 
 ## Architecture
 
@@ -47,7 +47,9 @@ npm run build   # type check, then build to dist/
 | `sconces.ts` | Lanterns on the outside walls of some houses |
 | `paths.ts` | Worn paths joining the spawn, clearings, open areas and front doors |
 | `plants.ts` | Grassy regions, and the trees and bushes in them |
-| `npcs.ts` | Villager spawning and behaviour |
+| `npcs.ts` | Villager spawning and decisions: strolling, noticing danger, fleeing, hiding. `Simulation` moves them and works their doors |
+| `navigate.ts` | Routes for villagers (`explore`), and what they can see (`canSee`) |
+| `heap.ts` | The queue that `navigate.ts` and `paths.ts` share |
 | `weapons.ts` | Weapon stats, explosion and gas settings |
 | `health.ts` | How much players can take, recovery, and how long fainting lasts |
 | `sickness.ts` | Nausea and vomiting, shared by players and npcs |
@@ -73,6 +75,7 @@ npm run build   # type check, then build to dist/
 | `treeArt.ts` | Tree species, and drawing clumps of leaves |
 | `rugArt.ts` | Rug patterns, at any size |
 | `hearts.ts` | The player's health, drawn on a small canvas in `index.html` |
+| `Minimap.ts` | The whole map in the corner, on another canvas in `index.html`: tiles, trees, wells, campfires, villagers, players and the part on screen. It keeps its own picture of the ground, updated by `refresh` |
 | `rubbleArt.ts` | What each kind of prop leaves behind when destroyed |
 | `textures.ts`, `pixels.ts` | Turn the art into Phaser textures |
 
@@ -103,7 +106,7 @@ How co-op works:
 - **Large buildings and rooms:** about a third of houses have a side of 9 to 13 tiles, and most of those have one or two side rooms (`planRooms`). Each opens onto the main room, where the front door always is. `world.rooms` lists them: a room includes the outer walls beside it, but not its dividing walls, so that broken walls show the right floor. Inner doors are their own tiles (`Tile.InnerDoor`, `Tile.InnerDoorOpen`), slim and pale where front doors are sturdy and strongly coloured. Each kind has three designs (`DOORS` in `tileset.ts`), picked by hash per building; use `isClosedDoor` and `isOpenDoor` to check for either kind.
 - **Rows:** about nine maps in ten have one or two straight sidewalks, across or down the map, with two to four houses on one side or two or three on each, their fronts in line and every front door opening onto it. They're placed after the clearings and before the stray houses, so the villages don't change. `layout.rows` lists them, and their houses are in `layout.buildings` too. `Tile.Sidewalk` counts as outdoors; only the row's own street lamps are placed on it, and worn paths join up with it.
 - **Day and night:** half of all seeds are each (`isNight`). Night has `Darkness`. Day has a brighter copy of the ground tiles (`paintDayTileset`), slanted shadows, and lamps that start switched off. New ground art should be drawn in night colours; the day version is worked out from it.
-- **Lighting:** at night, `Darkness` fills a small texture with `AMBIENT`, adds a `Glow` for each light, and multiplies it over the scene. To make something light its surroundings, yield a glow for it in `GameScene.glows()`. Whatever should stay bright itself goes above `DEPTH.darkness`. Only floor lamps, fridges, TVs and sconces (`room` in `LIGHTS`) are stopped by walls: `roomLight.ts` works out each one's light once, and again when a door or wall nearby changes (`relightRooms`). Street lamps, fires and players shine through walls.
+- **Lighting:** at night, `Darkness` fills a small texture with `AMBIENT`, adds a `Glow` for each light, and multiplies it over the scene. To make something light its surroundings, yield a glow for it in `GameScene.glows()`. Whatever should stay bright itself goes above `DEPTH.darkness`. Only floor lamps, fridges, TVs and sconces (`room` in `LIGHTS`) are stopped by walls: `roomLight.ts` works out each one's light once, and again when a door or wall nearby changes (`relightRooms`). House walls are lit a whole tile at a time, but light fades out over `ROCK_DEPTH` into rock, so that its edge isn't a staircase. Street lamps, fires and players shine through walls.
 - **Particles:** `Ambience` only makes them in or near the view, up to `MAX_MOTES`. They and all lighting are cosmetic, so they aren't sent in co-op.
 - **Swaying plants** switch between drawings with their upper rows shifted (`swayTexture`), rather than rotating, which would blur the pixels.
 - **Indoor floors:** each building has one of `INDOOR_FLOORS` in `tileset.ts`, picked by hash, and its side rooms always have a different one. The user picked these, and turned down checkered tiles and cobbles. That's only a look: they're all `Tile.WoodFloor`, and `world.buildingAt` and `world.roomAt` say which building and side room a tile belongs to.
@@ -124,7 +127,13 @@ How co-op works:
 - **Wild things:** boulders, stumps and logs are solid. Mushrooms, reeds and lily pads aren't, and shots pass over lily pads. Mushrooms grow in clumps by rock and rotting wood, and glow faintly at night only. Reeds and lily pads are the only props on water.
 - **Weapons:** gun, rocket launcher (area damage), chainsaw and fish grenade (bounces, breaks windows, then releases gas that makes people vomit). Ammo is unlimited. Blasts and gas ignore walls.
 - **Chainsaw:** runs while fire is held, cutting whatever is along its blade every few ticks. A double tap (two presses within `CHAINSAW.doubleTapTicks`, worked out in the simulation from `fire`) throws it: a `ThrownSaw` spins through people, breaks or bounces off everything else, then lies still and fades. The player has another after a second. It sends `sawed` events for extra blood: a spray, splats on the ground and a bloody blade. The user wants only a little extra. It never hurts players.
-- **Villagers:** neutral, 5 health. They wander near home, and flee when hurt or near an explosion. They can't open doors.
+- **Villagers:** neutral, 5 health. They stroll to spots near home, along real routes. About half have their own house (`npc.house`, at most two to each) and divide their time between being in it and around it, until under 70% of its outer walls are standing (`isHabitable`). The rest live outdoors.
+  - *Noticing:* they hear shots, chainsaws and explosions, from further off if they can see what made them (`Simulation.alarms`). Burning barrels, gas and someone else being hurt have to be seen. Walls and closed doors block their view, but windows don't.
+  - *Fleeing:* they run to an undamaged house if there's one handy, anyone's but with a slight preference for their own, or else out of sight, keeping clear of the danger and any gas on the way. They think again if the danger moves towards where they're going.
+  - *Fear:* lasts 9 to 14 seconds (`fearTicks`), starting again with each new danger. They also fear the player behind it (`npc.fears`), and run from them on sight (`watchForPlayers`), which starts that fear again. Each player is feared separately: in co-op, one who has done nothing is ignored. `Simulation.blame` keeps track of whose doing everything is, including what it sets off, such as barrels and gas. They calm down early if everyone they fear is a long way off, then walk home.
+  - *Hiding:* they run again if they're found: by being seen outdoors, or by a player they fear coming into the house. Being looked at through a window doesn't count. Someone standing in the only doorway traps them, so they back away and slip past once there's room.
+  - *Doors:* they shut any they go through. Calm villagers don't go into houses other than their own.
+  - They don't yet remember who hurt them, or react to a player who is only aiming at them.
 - **Health:** players have 10 points, shown as five hearts (`hearts.ts`). Explosions, flying barrels and gas hurt them just as they do villagers, including their own rockets. Bullets don't hit players. They recover slowly after six seconds unhurt (`health.ts`).
 - **Fainting:** at no health they stagger, fall over and see stars. After `FAINT_TICKS` the same map restarts from scratch (`Simulation.isOver`, `onLevelLost`). In co-op that only happens once both are down; otherwise the one who fainted gets up again at the spawn.
 - Gas also makes players vomit, which slows them and stops them attacking.

@@ -48,7 +48,7 @@ export class NpcView extends CharacterView {
       facing: npc.facing,
       velocity: { x: npc.x - previous.x, y: npc.y - previous.y },
       sickness: npc.sickness,
-      walkFrameMs: npc.panicTicks > 0 ? PANIC_FRAME_MS : WALK_FRAME_MS,
+      walkFrameMs: npc.isPanicking ? PANIC_FRAME_MS : WALK_FRAME_MS,
       deltaMs,
       depthAt,
     });

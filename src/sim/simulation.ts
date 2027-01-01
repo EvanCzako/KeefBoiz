@@ -1,14 +1,18 @@
 import { generateMap } from './generate';
 import {
-  bumpedIntoSomething,
   frighten,
+  giveUp,
+  notice,
+  watchForPlayers,
   NPC_HITBOX,
   NPC_PANIC_SPEED,
   NPC_WALK_SPEED,
   spawnVillagers,
   think,
   type Npc,
+  type Surroundings,
 } from './npcs';
+import { canSee, distanceBetween, tileOf, type Spot } from './navigate';
 import { FAINT_TICKS, fullHealth, recover, type Health } from './health';
 import { createRng, type Rng } from './rng';
 import { footKind, isBench, isFoot, otherHalf, facingStep, isSwitchable, PROP_TYPES, type Prop, type PropKind } from './props';
@@ -34,7 +38,21 @@ const RETCHING_SPEED = 0.3; // how fast players can still shuffle along, as a fr
 const QUEASY_NPC_SPEED = 0.6;
 const GRENADE_FRICTION = 0.965; // speed kept each tick
 const GRENADE_BOUNCE = 0.5; // speed kept on hitting a wall
-const SCARE_RANGE = 3; // how far explosions frighten npcs, in blast radii
+const STUCK_TICKS = 20; // how long npcs push at something before trying another way
+const SHORTCUT_STOPS = 6; // how far ahead along their route npcs look for a straight line
+const SHORTCUT_EVERY = 8; // ticks
+const CLEAR_STEP = 4; // px
+// How far away npcs hear things, in px. They notice noises from further off if they can see what made them.
+const EXPLOSION_NOISE = BLAST.radius * 3;
+const SHOT_NOISE = 8 * TILE_SIZE;
+const SAW_NOISE = 6 * TILE_SIZE;
+const SEEN_FURTHER = 1.6;
+// Things they only notice by seeing them
+const VIOLENCE_SIGHT = 7 * TILE_SIZE;
+const BARREL_SIGHT = 5 * TILE_SIZE;
+const GAS_SIGHT = 2 * TILE_SIZE; // from its edge
+const PLANS_PER_TICK = 1; // escapes worked out by npcs
+const LOOK_EVERY = 6; // ticks, for things that go on for a while
 const BULLET_SUBSTEPS = 3;
 const LONG_AGO = -1000; // ticks
 
@@ -95,6 +113,8 @@ export interface Bullet {
 /** A fish, thrown and waiting to go off. */
 export interface Grenade {
   id: number;
+  /** The player whose doing it is, if anyone's. */
+  ownerId: number | null;
   x: number;
   y: number;
   vx: number; // px per tick
@@ -105,6 +125,8 @@ export interface Grenade {
 /** A barrel with a hole in its side, careering about until it explodes. */
 export interface LooseBarrel {
   id: number;
+  /** The player whose doing it is, if anyone's. */
+  ownerId: number | null;
   x: number;
   y: number;
   vx: number; // px per tick
@@ -119,6 +141,8 @@ export interface LooseBarrel {
 /** A chainsaw spinning through the air, or lying where it stopped. */
 export interface ThrownSaw {
   id: number;
+  /** The player whose doing it is, if anyone's. */
+  ownerId: number | null;
   x: number;
   y: number;
   vx: number; // px per tick
@@ -133,6 +157,8 @@ export const isResting = ({ vx, vy }: ThrownSaw) => vx === 0 && vy === 0;
 
 export interface GasCloud {
   id: number;
+  /** The player whose doing it is, if anyone's. */
+  ownerId: number | null;
   x: number;
   y: number;
   ticksLeft: number;
@@ -148,13 +174,14 @@ export function gasRadius({ ticksLeft }: GasCloud): number {
 export type SimEvent =
   | { type: 'shot'; weapon: WeaponKind; playerId: number; x: number; y: number; angle: number }
   | { type: 'playerHurt' | 'playerFainted'; id: number; x: number; y: number }
-  | { type: 'npcHurt' | 'npcDied'; id: number; x: number; y: number }
+  /** `culprit` is the id of the player whose doing it is, if anyone's. */
+  | { type: 'npcHurt' | 'npcDied'; id: number; x: number; y: number; culprit: number | null }
   | { type: 'gasReleased'; x: number; y: number; from: 'fish' | 'outhouse' }
   /** A chainsaw went through someone, cutting in the direction of `angle`. `playerId` is null if it was thrown. */
   | { type: 'sawed'; x: number; y: number; angle: number; killed: boolean; playerId: number | null }
   /** `facing` is in radians. */
   | { type: 'vomited'; x: number; y: number; facing: number }
-  | { type: 'explosion'; x: number; y: number }
+  | { type: 'explosion'; x: number; y: number; culprit: number | null }
   | { type: 'propToggled'; id: number }
   /** The prop has gone, and there's a LooseBarrel instead. */
   | { type: 'barrelPierced'; id: number }
@@ -186,9 +213,11 @@ export class Simulation {
   thrownSaws: ThrownSaw[] = [];
   looseBarrels: LooseBarrel[] = [];
   /** Ones still standing. */
-  private burningBarrels: { prop: Prop; ticksLeft: number }[] = [];
+  private burningBarrels: { prop: Prop; ticksLeft: number; ownerId: number | null }[] = [];
   /** Barrels that have burst and are about to explode. */
-  private fuses: { x: number; y: number; ticksLeft: number }[] = [];
+  private fuses: { x: number; y: number; ticksLeft: number; ownerId: number | null }[] = [];
+  /** The player whose doing it is, whatever is happening at the moment. Npcs fear only those who have done something. */
+  private culprit: number | null = null;
   tick = 0;
 
   private readonly spawn: { x: number; y: number };
@@ -234,14 +263,25 @@ export class Simulation {
   step(inputs: ReadonlyMap<number, PlayerInput>): SimEvent[] {
     const events: SimEvent[] = [];
     this.tick++;
-    for (const player of this.players) this.stepPlayer(player, inputs.get(player.id), events);
+    for (const player of this.players) this.blame(player.id, () => this.stepPlayer(player, inputs.get(player.id), events));
     this.stepGas(events);
-    for (const npc of this.npcs) this.stepNpc(npc);
-    this.grenades = this.grenades.filter((grenade) => this.stepGrenade(grenade, events));
-    this.thrownSaws = this.thrownSaws.filter((saw) => this.stepThrownSaw(saw, events));
-    this.bullets = this.bullets.filter((bullet) => this.stepBullet(bullet, events));
+    const around = this.surroundings();
+    for (const npc of this.npcs) this.stepNpc(npc, around, events);
+    this.grenades = this.grenades.filter((grenade) => this.blame(grenade.ownerId, () => this.stepGrenade(grenade, events)));
+    this.thrownSaws = this.thrownSaws.filter((saw) => this.blame(saw.ownerId, () => this.stepThrownSaw(saw, events)));
+    this.bullets = this.bullets.filter((bullet) => this.blame(bullet.ownerId, () => this.stepBullet(bullet, events)));
     this.stepBarrels(events);
+    this.alertNpcs(events);
     return events;
+  }
+
+  /** Whatever happens during `act` is this player's doing, along with anything that it sets off later. */
+  private blame<T>(culprit: number | null, act: () => T): T {
+    const before = this.culprit;
+    this.culprit = culprit;
+    const result = act();
+    this.culprit = before;
+    return result;
   }
 
   private stepPlayer(player: Player, input: PlayerInput | undefined, events: SimEvent[]): void {
@@ -297,7 +337,7 @@ export class Simulation {
         const x = player.x + dx * reach;
         const y = player.y + dy * reach;
         const speed = weapon.speed * DT;
-        this.grenades.push({ id: this.nextId++, x, y, vx: dx * speed, vy: dy * speed, ticksLeft: weapon.lifeTicks });
+        this.grenades.push({ id: this.nextId++, ownerId: player.id, x, y, vx: dx * speed, vy: dy * speed, ticksLeft: weapon.lifeTicks });
         events.push({ type: 'shot', weapon: player.weapon, playerId: player.id, x, y, angle: input.aim });
         return;
       }
@@ -329,7 +369,7 @@ export class Simulation {
       const reach = player.seat ? SEATED_THROW_DISTANCE : 0;
       const [x, y] = [player.x + dx * reach, player.y + dy * reach];
       const [vx, vy] = [dx * speed * DT, dy * speed * DT];
-      this.thrownSaws.push({ id: this.nextId++, x, y, vx, vy, ticksLeft: lifeTicks, isBloody: false, hitIds: [] });
+      this.thrownSaws.push({ id: this.nextId++, ownerId: player.id, x, y, vx, vy, ticksLeft: lifeTicks, isBloody: false, hitIds: [] });
       player.sawBackIn = cooldownTicks;
       events.push({ type: 'shot', weapon: 'chainsaw', playerId: player.id, x, y, angle: aim });
       return;
@@ -377,7 +417,7 @@ export class Simulation {
   }
 
   private sawNpc(npc: Npc, damage: number, angle: number, from: { x: number; y: number }, playerId: number | null, events: SimEvent[]): void {
-    this.damageNpc(npc, damage, from.x, from.y, events);
+    this.damageNpc(npc, damage, from, events);
     events.push({ type: 'sawed', x: npc.x, y: npc.y, angle, killed: npc.hp <= 0, playerId });
   }
 
@@ -468,12 +508,8 @@ export class Simulation {
       const cloud = cloudAt(npc);
       const { vomited, hurt } = stepSickness(npc.sickness, cloud !== undefined, this.rng);
       if (vomited) events.push({ type: 'vomited', x: npc.x, y: npc.y, facing: npc.facing });
-      if (cloud && npc.panicTicks === 0) frighten(npc, cloud.x, cloud.y);
-      if (hurt) {
-        // Out of the cloud already? Then keep running the same way.
-        const from = cloud ?? { x: npc.x - Math.cos(npc.fleeAngle), y: npc.y - Math.sin(npc.fleeAngle) };
-        this.damageNpc(npc, 1, from.x, from.y, events);
-      }
+      if (cloud && !npc.isPanicking && npc.reactTicks === 0) frighten(npc, cloud, cloud.ownerId, this.rng);
+      if (hurt) this.blame(cloud?.ownerId ?? null, () => this.damageNpc(npc, 1, null, events));
     }
   }
 
@@ -502,7 +538,7 @@ export class Simulation {
   }
 
   private releaseGas(x: number, y: number, from: 'fish' | 'outhouse', events: SimEvent[]): void {
-    this.gasClouds.push({ id: this.nextId++, x, y, ticksLeft: GAS.lifeTicks });
+    this.gasClouds.push({ id: this.nextId++, ownerId: this.culprit, x, y, ticksLeft: GAS.lifeTicks });
     events.push({ type: 'gasReleased', x, y, from });
   }
 
@@ -512,22 +548,24 @@ export class Simulation {
       const { prop } = barrel;
       if (prop.hp <= 0) return false; // already gone
       if (--barrel.ticksLeft > 0) return true;
-      this.damageProp(prop, prop.hp, (prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.5) * TILE_SIZE, events);
+      this.blame(barrel.ownerId, () =>
+        this.damageProp(prop, prop.hp, (prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.5) * TILE_SIZE, events),
+      );
       return false;
     });
 
     this.looseBarrels = this.looseBarrels.filter((barrel) => {
       if (barrel.hp > 0 && --barrel.ticksLeft > 0) {
-        this.moveLooseBarrel(barrel, events);
+        this.blame(barrel.ownerId, () => this.moveLooseBarrel(barrel, events));
         return true;
       }
-      this.explode(barrel.x, barrel.y, events);
+      this.blame(barrel.ownerId, () => this.explode(barrel.x, barrel.y, events));
       return false;
     });
 
     const due = this.fuses.filter((fuse) => fuse.ticksLeft-- <= 0);
     this.fuses = this.fuses.filter((fuse) => !due.includes(fuse));
-    for (const { x, y } of due) this.explode(x, y, events);
+    for (const { x, y, ownerId } of due) this.blame(ownerId, () => this.explode(x, y, events));
   }
 
   /** `x` and `y` are where the shot went in. */
@@ -537,7 +575,7 @@ export class Simulation {
     this.world.removeProp(prop);
     events.push({ type: 'barrelPierced', id: prop.id });
     const { hp } = prop;
-    this.looseBarrels.push({ id: this.nextId++, ...centre, vx: 0, vy: 0, heading, spin: 0, hp, ticksLeft: BARREL_BURN_TICKS });
+    this.looseBarrels.push({ id: this.nextId++, ownerId: this.culprit, ...centre, vx: 0, vy: 0, heading, spin: 0, hp, ticksLeft: BARREL_BURN_TICKS });
   }
 
   /** Bounces off walls, solid props, players and villagers. */
@@ -571,7 +609,7 @@ export class Simulation {
       return true;
     };
     for (const player of this.players) if (player.faintTicks === 0 && hits(player)) this.damagePlayer(player, hitDamage, events);
-    for (const npc of this.npcs) if (hits(npc)) this.damageNpc(npc, hitDamage, barrel.x, barrel.y, events);
+    for (const npc of this.npcs) if (hits(npc)) this.damageNpc(npc, hitDamage, barrel, events);
 
     if (!bounced) return;
     // Knocked off course, roughly the way it's now going.
@@ -579,25 +617,128 @@ export class Simulation {
     barrel.spin = (this.rng() - 0.5) * 2 * maxSpin;
   }
 
-  private stepNpc(npc: Npc): void {
-    if (npc.sickness.retchTicks > 0) return; // too busy
-    think(npc, this.rng);
-    if (npc.moveX === 0 && npc.moveY === 0) return;
-    const health = npc.sickness.nauseaTicks > 0 ? QUEASY_NPC_SPEED : 1;
-    const distance = (npc.panicTicks > 0 ? NPC_PANIC_SPEED : NPC_WALK_SPEED) * health * DT;
-    const { x, y } = npc;
-    this.moveBody(npc, npc.moveX * distance, npc.moveY * distance, false);
-    if (Math.hypot(npc.x - x, npc.y - y) < distance * 0.7) bumpedIntoSomething(npc, this.rng);
+  private surroundings(): Surroundings {
+    const hazards = this.gasClouds.map((cloud) => ({ x: cloud.x, y: cloud.y, radius: gasRadius(cloud) + TILE_SIZE }));
+    return { world: this.world, rng: this.rng, npcs: this.npcs, players: this.players.filter((player) => player.faintTicks === 0), plansLeft: PLANS_PER_TICK, hazards };
   }
 
-  private damageNpc(npc: Npc, amount: number, fromX: number, fromY: number, events: SimEvent[]): void {
+  private stepNpc(npc: Npc, around: Surroundings, events: SimEvent[]): void {
+    if (npc.sickness.retchTicks > 0) return; // too busy
+    think(npc, around);
+    if (npc.route.length > 0) this.followRoute(npc, events);
+    this.shutDoorBehind(npc, events);
+  }
+
+  private followRoute(npc: Npc, events: SimEvent[]): void {
+    const { route } = npc;
+    // Routes go from tile to tile, so straighten them out wherever there's room.
+    if ((this.tick + npc.id) % SHORTCUT_EVERY === 0) {
+      for (let i = Math.min(route.length - 1, SHORTCUT_STOPS); i > 0; i--) {
+        if (!this.isClearWalk(npc, route[i])) continue;
+        route.splice(0, i);
+        break;
+      }
+    }
+    const next = route[0];
+    const distance = distanceBetween(npc, next);
+    const { tx, ty } = tileOf(next);
+    if (isClosedDoor(this.world.get(tx, ty)) && distance <= REACH) {
+      this.toggleDoor(tx, ty, events);
+    }
+
+    const health = npc.sickness.nauseaTicks > 0 ? QUEASY_NPC_SPEED : 1;
+    const stride = Math.min(distance, (npc.isPanicking ? NPC_PANIC_SPEED : NPC_WALK_SPEED) * health * DT);
+    if (distance > 0) {
+      const { x, y } = npc;
+      npc.facing = Math.atan2(next.y - y, next.x - x);
+      this.moveBody(npc, ((next.x - x) / distance) * stride, ((next.y - y) / distance) * stride, false);
+      npc.stuckTicks = Math.hypot(npc.x - x, npc.y - y) < stride * 0.5 ? npc.stuckTicks + 1 : 0;
+    }
+    if (distanceBetween(npc, next) < 0.5) route.shift();
+    if (npc.stuckTicks < STUCK_TICKS) return;
+    npc.stuckTicks = 0;
+    giveUp(npc);
+  }
+
+  /** Npcs shut any door they go through. */
+  private shutDoorBehind(npc: Npc, events: SimEvent[]): void {
+    const { tx, ty } = tileOf(npc);
+    if (isOpenDoor(this.world.get(tx, ty))) {
+      npc.door = { tx, ty };
+      return;
+    }
+    const { door } = npc;
+    if (!door || this.isDoorBlocked(door.tx, door.ty)) return;
+    npc.door = null;
+    // Leave it for anyone who's right behind them.
+    const isNeeded = this.npcs.some(
+      (other) =>
+        other !== npc &&
+        other.route.slice(0, 3).some((stop) => toTile(stop.x) === door.tx && toTile(stop.y) === door.ty),
+    );
+    if (!isNeeded && isOpenDoor(this.world.get(door.tx, door.ty))) this.toggleDoor(door.tx, door.ty, events);
+  }
+
+  private toggleDoor(tx: number, ty: number, events: SimEvent[]): void {
+    this.world.toggleDoor(tx, ty);
+    events.push({ type: 'doorToggled', tx, ty });
+  }
+
+  /** Whether an npc could walk straight from one place to another. */
+  private isClearWalk(from: Spot, to: Spot): boolean {
+    const steps = Math.ceil(distanceBetween(from, to) / CLEAR_STEP);
+    for (let i = 1; i <= steps; i++) {
+      const [x, y] = [from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps];
+      if (this.obstaclesAt(x, y, false).length > 0) return false;
+    }
+    return true;
+  }
+
+  /** Lets npcs know about anything dangerous that they can see or hear. */
+  private alertNpcs(events: SimEvent[]): void {
+    const around = this.surroundings();
+    if (this.tick % LOOK_EVERY === 0) for (const npc of this.npcs) watchForPlayers(npc, around);
+    for (const { x, y, range, culprit, isSilent, id } of this.alarms(events)) {
+      for (const npc of this.npcs) {
+        if (npc.id === id) continue; // it happened to them, so they know
+        const distance = distanceBetween(npc, { x, y });
+        const isHeard = !isSilent && distance <= range;
+        if (!isHeard && distance > (isSilent ? range : range * SEEN_FURTHER)) continue;
+        if (isHeard || canSee(this.world, npc, { x, y })) notice(npc, { x, y }, culprit, around);
+      }
+    }
+  }
+
+  private *alarms(events: SimEvent[]): Iterable<Spot & { range: number; culprit: number | null; isSilent?: boolean; id?: number }> {
+    for (const event of events) {
+      if (event.type === 'explosion') yield { x: event.x, y: event.y, range: EXPLOSION_NOISE, culprit: event.culprit };
+      else if (event.type === 'shot' && !WEAPONS[event.weapon].thrown) yield { x: event.x, y: event.y, range: SHOT_NOISE, culprit: event.playerId };
+      else if (event.type === 'npcHurt' || event.type === 'npcDied') {
+        yield { x: event.x, y: event.y, range: VIOLENCE_SIGHT, culprit: event.culprit, isSilent: true, id: event.id };
+      }
+    }
+    if (this.tick % LOOK_EVERY !== 0) return;
+    for (const { id, x, y, sawing } of this.players) if (sawing) yield { x, y, range: SAW_NOISE, culprit: id };
+    for (const saw of this.thrownSaws) if (!isResting(saw)) yield { x: saw.x, y: saw.y, range: SAW_NOISE, culprit: saw.ownerId };
+    for (const { x, y, ownerId } of this.looseBarrels) yield { x, y, range: BARREL_SIGHT, culprit: ownerId, isSilent: true };
+    for (const { prop, ownerId } of this.burningBarrels) {
+      const [x, y] = [(prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.5) * TILE_SIZE];
+      yield { x, y, range: BARREL_SIGHT, culprit: ownerId, isSilent: true };
+    }
+    for (const cloud of this.gasClouds) {
+      yield { x: cloud.x, y: cloud.y, range: gasRadius(cloud) + GAS_SIGHT, culprit: cloud.ownerId, isSilent: true };
+    }
+  }
+
+  /** They run from `from`, unless it's null because they're only ill. */
+  private damageNpc(npc: Npc, amount: number, from: Spot | null, events: SimEvent[]): void {
     npc.hp -= amount;
     if (npc.hp > 0) {
-      frighten(npc, fromX, fromY);
+      if (from) frighten(npc, from, this.culprit, this.rng);
     } else {
       this.npcs = this.npcs.filter((other) => other !== npc);
     }
-    events.push({ type: npc.hp > 0 ? 'npcHurt' : 'npcDied', id: npc.id, x: npc.x, y: npc.y });
+    events.push({ type: npc.hp > 0 ? 'npcHurt' : 'npcDied', id: npc.id, x: npc.x, y: npc.y, culprit: this.culprit });
   }
 
   /** Whether someone at this position has their feet in a lake. */
@@ -662,9 +803,7 @@ export class Simulation {
   private interact(player: Player, events: SimEvent[]): void {
     const target = this.interactableInReach(player);
     if (target?.type === 'door') {
-      const { tx, ty } = target;
-      this.world.toggleDoor(tx, ty);
-      events.push({ type: 'doorToggled', tx, ty });
+      this.toggleDoor(target.tx, target.ty, events);
     } else if (target?.type === 'switch') {
       target.prop.on = !target.prop.on;
       events.push({ type: 'propToggled', id: target.prop.id });
@@ -800,7 +939,8 @@ export class Simulation {
       } else if (npc) {
         // They run from where the shot came from.
         const { damage } = WEAPONS[bullet.weapon];
-        this.damageNpc(npc, damage, bullet.x - bullet.vx, bullet.y - bullet.vy, events);
+        const shooter = this.players.find((player) => player.id === bullet.ownerId);
+        this.damageNpc(npc, damage, shooter ?? { x: bullet.x - bullet.vx * DT, y: bullet.y - bullet.vy * DT }, events);
         return false;
       }
     }
@@ -816,12 +956,11 @@ export class Simulation {
 
   /** Damages everything in range. Walls don't shield what's behind them. */
   private explode(x: number, y: number, events: SimEvent[]): void {
-    events.push({ type: 'explosion', x, y });
+    events.push({ type: 'explosion', x, y, culprit: this.culprit });
     const damageAt = (distance: number) => (distance <= BLAST.coreRadius ? BLAST.coreDamage : BLAST.damage);
     for (const npc of this.npcs) {
       const distance = Math.hypot(npc.x - x, npc.y - y);
-      if (distance <= BLAST.radius) this.damageNpc(npc, damageAt(distance), x, y, events);
-      else if (distance <= BLAST.radius * SCARE_RANGE) frighten(npc, x, y);
+      if (distance <= BLAST.radius) this.damageNpc(npc, damageAt(distance), { x, y }, events);
     }
     for (const player of this.players) {
       const distance = Math.hypot(player.x - x, player.y - y);
@@ -870,12 +1009,12 @@ export class Simulation {
     }
     if (prop.kind !== 'barrel') return;
     if (destroyed) {
-      this.fuses.push({ x: (prop.tx + 0.5) * TILE_SIZE, y: (prop.ty + 0.5) * TILE_SIZE, ticksLeft: fuseTicks });
+      this.fuses.push({ x: (prop.tx + 0.5) * TILE_SIZE, y: (prop.ty + 0.5) * TILE_SIZE, ticksLeft: fuseTicks, ownerId: this.culprit });
     } else if (!prop.on && this.rng() < PIERCE_CHANCE) {
       this.pierceBarrel(prop, x, y, events);
     } else if (!prop.on) {
       prop.on = true;
-      this.burningBarrels.push({ prop, ticksLeft: BARREL_BURN_TICKS });
+      this.burningBarrels.push({ prop, ticksLeft: BARREL_BURN_TICKS, ownerId: this.culprit });
     }
   }
 
