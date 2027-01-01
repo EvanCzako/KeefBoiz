@@ -19,7 +19,16 @@ export type PropKind =
   | 'barrel'
   | 'bed'
   | 'bedFoot'
+  | 'bath'
+  | 'bathFoot'
+  | 'toilet'
+  | 'tv'
+  | 'radio'
   | 'outhouse'
+  | 'benchLeft'
+  | 'benchRight'
+  | 'benchTop' // the halves of one that faces left or right
+  | 'benchBottom'
   | 'boulder'
   | 'stump'
   | 'log'
@@ -39,8 +48,8 @@ export interface Prop {
   ty: number;
   hp: number;
   flickers: boolean; // lamps only
-  on: boolean; // whether a lamp is lit, a fridge or outhouse is open, or a barrel is burning
-  facing: Facing; // chairs, and the way out from the wall for sconces
+  on: boolean; // whether a lamp is lit, a TV or radio is on, a fridge or outhouse is open, or a barrel is burning
+  facing: Facing; // chairs and benches, and the way out from the wall for sconces
 }
 
 interface PropType {
@@ -68,7 +77,17 @@ export const PROP_TYPES: Record<PropKind, PropType> = {
   // Two tiles long. The head is the one that matters: it takes any damage for both, and they break together.
   bed: { hp: 4, halfWidth: 7, halfHeight: 8, solid: true },
   bedFoot: { hp: 4, halfWidth: 7, halfHeight: 8, solid: true },
+  bath: { hp: 5, halfWidth: 7, halfHeight: 8, solid: true }, // two tiles long, like a bed
+  bathFoot: { hp: 5, halfWidth: 7, halfHeight: 8, solid: true },
+  toilet: { hp: 3, halfWidth: 5, halfHeight: 4, solid: true },
+  tv: { hp: 2, halfWidth: 7, halfHeight: 4, solid: true },
+  radio: { hp: 2, halfWidth: 5, halfHeight: 4, solid: true },
   outhouse: { hp: 5, halfWidth: 8, halfHeight: 6, solid: true }, // lets out gas when destroyed
+  // Two seats side by side, which break together. Low enough to throw things over.
+  benchLeft: { hp: 3, halfWidth: 6.5, halfHeight: 4, solid: true },
+  benchRight: { hp: 3, halfWidth: 6.5, halfHeight: 4, solid: true },
+  benchTop: { hp: 3, halfWidth: 5, halfHeight: 8, solid: true },
+  benchBottom: { hp: 3, halfWidth: 5, halfHeight: 8, solid: true },
   boulder: { hp: 9, halfWidth: 7, halfHeight: 5, solid: true },
   stump: { hp: 4, halfWidth: 6, halfHeight: 4, solid: true },
   log: { hp: 4, halfWidth: 8, halfHeight: 4, solid: true },
@@ -82,7 +101,7 @@ export const PROP_TYPES: Record<PropKind, PropType> = {
   deadTree: { hp: 4, halfWidth: 4, halfHeight: 3, solid: true },
 };
 
-/** Whether this is something that can be switched on and off. */
+/** Whether this is a lamp of some kind, which `on` lights. */
 export const isLamp = (kind: PropKind) => kind === 'lamp' || kind === 'floorLamp' || kind === 'sconce';
 
 export function facingStep(facing: Facing): { dx: number; dy: number } {
@@ -97,13 +116,35 @@ export function groundTile({ kind, tx, ty, facing }: Prop): Point {
   return { tx: tx + dx, ty: ty + dy };
 }
 
+/** Switchable things that are off or closed to begin with. */
+const STARTS_OFF: readonly PropKind[] = ['fridge', 'outhouse', 'tv', 'radio'];
+
 /** Whether the interact key changes this prop's `on`. */
-export const isSwitchable = (kind: PropKind) => isLamp(kind) || kind === 'fridge' || kind === 'outhouse';
+export const isSwitchable = (kind: PropKind) => (isLamp(kind) && kind !== 'sconce') || STARTS_OFF.includes(kind);
 
 /** Whether these are off, closed or unlit to begin with. */
-export const startsOff = (kind: PropKind) => kind === 'fridge' || kind === 'outhouse' || kind === 'barrel';
+export const startsOff = (kind: PropKind) => STARTS_OFF.includes(kind) || kind === 'barrel';
 
-const FURNITURE: readonly PropKind[] = ['table', 'chair', 'floorLamp', 'wardrobe', 'fridge', 'bed', 'bedFoot'];
+/** Things two tiles long that people lie in. The kind for the upper tile, then for the one below. */
+const FOOT_OF: Partial<Record<PropKind, PropKind>> = { bed: 'bedFoot', bath: 'bathFoot' };
+export const footKind = (head: PropKind) => FOOT_OF[head];
+export const isFoot = (kind: PropKind) => Object.values(FOOT_OF).includes(kind);
+
+const BENCHES: readonly PropKind[] = ['benchLeft', 'benchRight', 'benchTop', 'benchBottom'];
+export const isBench = (kind: PropKind) => BENCHES.includes(kind);
+
+/** The other half of something two tiles long or wide, if this is part of one: what it is, and where. */
+export function otherHalf({ kind, tx, ty }: Prop): { kind: PropKind; tx: number; ty: number } | undefined {
+  const foot = footKind(kind);
+  if (foot) return { kind: foot, tx, ty: ty + 1 };
+  if (kind === 'benchLeft') return { kind: 'benchRight', tx: tx + 1, ty };
+  if (kind === 'benchRight') return { kind: 'benchLeft', tx: tx - 1, ty };
+  if (kind === 'benchTop') return { kind: 'benchBottom', tx, ty: ty + 1 };
+  if (kind === 'benchBottom') return { kind: 'benchTop', tx, ty: ty - 1 };
+  return undefined;
+}
+
+const FURNITURE: readonly PropKind[] = ['table', 'chair', 'floorLamp', 'wardrobe', 'fridge', 'bed', 'bedFoot', 'bath', 'bathFoot', 'toilet', 'tv', 'radio'];
 /** Whether this belongs inside houses. */
 export const isFurniture = (kind: PropKind) => FURNITURE.includes(kind);
 
@@ -129,7 +170,8 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
   const lamps: Point[] = [];
 
   const place = (kind: PropKind, tx: number, ty: number): boolean => {
-    if (world.get(tx, ty) !== Tile.Floor || world.propAt(tx, ty)) return false;
+    const tile = world.get(tx, ty);
+    if ((tile !== Tile.Floor && !(kind === 'lamp' && tile === Tile.Sidewalk)) || world.propAt(tx, ty)) return false;
     if (Math.abs(tx - spawn.tx) <= 1 && Math.abs(ty - spawn.ty) <= 1) return false;
     if (isBesideDoor(world, tx, ty)) return false;
     if (PROP_TYPES[kind].solid && wouldBlockPath(world, tx, ty)) return false;
@@ -173,6 +215,8 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
   };
 
   for (const { tx, ty } of layout.clearings) place(rng() < 0.5 ? 'well' : 'campfire', tx, ty);
+
+  for (const { lamps } of layout.rows) for (const { tx, ty } of lamps) place('lamp', tx, ty);
 
   for (const house of layout.buildings) {
     if (rng() < HOUSE_LAMP_CHANCE) {

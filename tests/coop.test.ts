@@ -39,6 +39,7 @@ const state = ({ sim }: HostSession | GuestSession) => ({
   bullets: sim.bullets,
   grenades: sim.grenades,
   looseBarrels: sim.looseBarrels,
+  thrownSaws: sim.thrownSaws,
   gasClouds: sim.gasClouds,
   npcs: sim.npcs.map((npc) => [npc.id, npc.hp, Math.round(npc.x * 100), npc.sickness.retchTicks]),
 });
@@ -97,6 +98,24 @@ describe('co-op', () => {
     for (const bad of [null, 'hi', {}, { type: 'input' }, { type: 'input', input: { ...idle, moveX: NaN } }]) hostLink.onMessage(bad);
     for (let i = 0; i < 20; i++) host.advance(idle);
     expect(theirs).toMatchObject({ x, y });
+  });
+
+  it('shows the guest who has fainted, and restarts the same map for both', () => {
+    const host = new HostSession(1);
+    const { guest, joined } = play(host);
+    const kinds = new Set<string>();
+    for (const player of host.sim.players) Object.assign(player, { hp: 1 });
+    host.sim.looseBarrels.push({ id: -1, x: host.me.x, y: host.me.y, vx: 0, vy: 0, heading: 0, spin: 0, hp: 0, ticksLeft: 1 });
+    for (let i = 0; i < 300 && !guest.sim.isOver; i++) {
+      if (!host.sim.isOver) host.advance(idle);
+      for (const { type } of guest.advance(idle)) kinds.add(type);
+    }
+    expect(kinds).toContain('playerFainted');
+    expect(host.sim.isOver).toBe(true);
+    expect(guest.me.hp).toBe(0);
+    const again = host.newMap(host.sim.seed);
+    expect(joined.at(-1)!.sim.seed).toBe(1);
+    expect([again.me.hp, joined.at(-1)!.me.hp]).toEqual([10, 10]);
   });
 
   it('takes the guest along to a new map, and lets them leave', () => {

@@ -17,6 +17,7 @@ const MAX_DOOR_PATH = 18; // tiles; longer ones look odd
 /** Extra cost of a tile by its distance from the nearest obstacle, which keeps paths out in the open. */
 const CROWDING = [0, 3, 1.2, 0.4];
 const BUSH_COST = 6;
+const SIDEWALK_COST = 0.5; // so that paths make use of them
 const WANDER = 1.6; // how much random cost there is, which stops paths being straight
 
 export function wearPaths(world: World, rng: Rng, spawn: Point, layout: Layout): void {
@@ -33,13 +34,11 @@ export function wearPaths(world: World, rng: Rng, spawn: Point, layout: Layout):
     const blocked = prop !== undefined && PROP_TYPES[prop.kind].solid && !centres.has(i);
     if (isOutdoors(world.get(tx, ty)) && !blocked) walkable[i] = 1;
   }
-  for (const { x, y, width: w, height: h } of layout.ruins) {
-    for (let ty = y; ty < y + h; ty++) walkable.fill(0, ty * width + x, ty * width + x + w);
-  }
 
   const clearance = distancesFromObstacles(walkable, neighbours);
   const cost = Float64Array.from(walkable, (_, i) => {
     const { tx, ty } = pointAt(i);
+    if (world.get(tx, ty) === Tile.Sidewalk) return SIDEWALK_COST;
     const bush = world.propAt(tx, ty)?.kind === 'bush' ? BUSH_COST : 0;
     return 1 + rng() * WANDER + (CROWDING[clearance[i]] ?? 0) + bush;
   });
@@ -49,11 +48,20 @@ export function wearPaths(world: World, rng: Rng, spawn: Point, layout: Layout):
     const { tx, ty } = pointAt(i);
     if (walkable[i] && world.get(tx, ty) === Tile.Floor) world.set(tx, ty, Tile.Path);
   };
-  const isPath = (i: number) => world.get(i % width, Math.floor(i / width)) === Tile.Path;
+  const isPath = (i: number) => {
+    const tile = world.get(i % width, Math.floor(i / width));
+    return tile === Tile.Path || tile === Tile.Sidewalk;
+  };
   const isReachable = (i: number) => wayBack[i] >= 0;
 
   // Main paths, two tiles wide
-  const stops = [spawn, ...layout.clearings];
+  const stops: Point[] = [spawn, ...layout.clearings];
+  for (const { sidewalk } of layout.rows) {
+    const middle = { tx: sidewalk.x + (sidewalk.width >> 1), ty: sidewalk.y + (sidewalk.height >> 1) };
+    // There might be a lamp on it.
+    const spot = [0, 1, -1, width, -width].map((step) => indexOf(middle) + step).find((i) => isPath(i) && isReachable(i));
+    if (spot !== undefined) stops.push(pointAt(spot));
+  }
   const openSpots = [...clearance.keys()].filter((i) => clearance[i] >= WAYPOINT_CLEARANCE && isReachable(i)).map(pointAt);
   for (let n = 0; n < MAX_WAYPOINTS; n++) {
     // Whichever open spot is farthest from everywhere the paths go already.

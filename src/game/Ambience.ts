@@ -18,6 +18,7 @@ const DUST = 5;
 const GLINTS = 14; // tries, on water only
 const LEAVES_PER_TREE = 0.45;
 const EMBERS_PER_FIRE = 6;
+const NOTES_PER_RADIO = 1.1;
 const SMOKE_PER_FIRE = 2.5;
 const REFLECTIONS_PER_LIGHT = 22; // tries, on water only
 
@@ -92,6 +93,7 @@ export class Ambience {
         often(SMOKE_PER_FIRE, () => this.addSmoke(image));
       }
       if (prop.kind === 'outhouse' && prop.on) often(SMOKE_PER_FIRE, () => this.addSmoke({ x: image.x, y: image.y + 4 }, 0x9dbb54));
+      if (prop.kind === 'radio' && prop.on) often(NOTES_PER_RADIO, () => this.addNote(image));
       if (prop.kind === 'barrel' && prop.on) {
         const cap = { x: image.x, y: image.y - 10 };
         often(EMBERS_PER_FIRE, () => this.addEmber(cap));
@@ -154,7 +156,7 @@ export class Ambience {
 
   private addDust(at: { x: number; y: number }): void {
     const tile = this.tileAt(at);
-    if (tile !== Tile.Floor && tile !== Tile.Path) return;
+    if (tile !== Tile.Floor && tile !== Tile.Path && tile !== Tile.Sidewalk) return;
     const color = this.night ? 0xb4b4d8 : 0xfff0cc;
     this.add({ ...at, vx: between(2, 6), vy: between(-4, 1), sway: 3, life: between(4, 7), alpha: 0.5, color });
   }
@@ -195,6 +197,21 @@ export class Ambience {
     });
   }
 
+  private addNote(radio: { x: number; y: number }): void {
+    this.add({
+      x: radio.x + between(-6, 2),
+      y: radio.y - 20,
+      vx: between(-3, 5),
+      vy: between(-13, -8),
+      sway: 4,
+      life: between(1.4, 2.2),
+      alpha: 0.9,
+      color: pick([0xffe08a, 0xa9dcea, 0xf3b6d2]),
+      depth: this.depth.bright,
+      texture: pick(['note-0', 'note-1']),
+    });
+  }
+
   private addSmoke(fire: { x: number; y: number }, color = 0xb0a8b4): void {
     const size = pick([2, 3]);
     this.add({
@@ -226,11 +243,12 @@ export class Ambience {
     height?: number;
     depth?: number;
     firefly?: boolean;
+    texture?: string; // a single pixel if not given
   }): Mote | null {
     if (this.motes.length >= MAX_MOTES) return null;
     const { x, y, life, color, vx = 0, vy = 0, gravity = 0, sway = 0, groundY = Infinity } = options;
-    const { alpha = 1, width = 1, height = 1, depth = this.depth.air, firefly = false } = options;
-    const image = this.scene.add.image(x, y, 'mote').setOrigin(0).setScale(width, height).setTint(color).setDepth(depth).setAlpha(0);
+    const { alpha = 1, width = 1, height = 1, depth = this.depth.air, firefly = false, texture = 'mote' } = options;
+    const image = this.scene.add.image(x, y, texture).setOrigin(0).setScale(width, height).setTint(color).setDepth(depth).setAlpha(0);
     const mote = { image, x, y, vx, vy, gravity, sway, groundY, life, alpha, firefly, age: 0, phase: between(0, Math.PI * 2) };
     this.motes.push(mote);
     return mote;

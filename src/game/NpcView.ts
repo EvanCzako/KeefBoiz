@@ -5,7 +5,6 @@ import { CharacterView, FEET_OFFSET } from './CharacterView';
 
 const WALK_FRAME_MS = 190;
 const PANIC_FRAME_MS = 95;
-const HURT_FLASH_MS = 90;
 const BODY_LASTS_MS = 5000;
 const BAR_WIDTH = 14;
 const BAR_HEIGHT_ABOVE = 20; // px above the npc's position
@@ -17,7 +16,6 @@ export class NpcView extends CharacterView {
   private readonly barBack: Phaser.GameObjects.Rectangle;
   private readonly bar: Phaser.GameObjects.Rectangle;
   private previous: { x: number; y: number };
-  private flashMs = 0;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -40,11 +38,6 @@ export class NpcView extends CharacterView {
     this.previous = { x: this.npc.x, y: this.npc.y };
   }
 
-  hurt(): void {
-    this.flashMs = HURT_FLASH_MS;
-    this.body.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
-  }
-
   update(alpha: number, deltaMs: number, depthAt: (feetY: number) => number): void {
     const { npc, previous } = this;
     const x = Phaser.Math.Linear(previous.x, npc.x, alpha);
@@ -60,7 +53,7 @@ export class NpcView extends CharacterView {
       depthAt,
     });
 
-    if (this.flashMs > 0 && (this.flashMs -= deltaMs) <= 0) this.clearFlash();
+    this.fadeFlash(deltaMs);
 
     const health = npc.hp / NPC_MAX_HP;
     const top = y - BAR_HEIGHT_ABOVE;
@@ -96,10 +89,5 @@ export class NpcView extends CharacterView {
       duration: 800,
       onComplete: () => body.destroy(),
     });
-  }
-
-  private clearFlash(): void {
-    this.flashMs = 0;
-    this.resetTint();
   }
 }

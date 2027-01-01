@@ -1,4 +1,4 @@
-export type WeaponKind = 'gun' | 'rocketLauncher' | 'fishGrenade';
+export type WeaponKind = 'gun' | 'rocketLauncher' | 'fishGrenade' | 'chainsaw';
 
 interface Weapon {
   name: string;
@@ -32,10 +32,32 @@ export const WEAPONS: Record<WeaponKind, Weapon> = {
     explosive: false,
     thrown: true,
   },
+  // Runs while fire is held, and is thrown by a double tap. These numbers are for throwing it: see CHAINSAW.
+  chainsaw: {
+    name: 'chainsaw (hold to cut, double tap to throw)',
+    cooldownTicks: 60,
+    speed: 290,
+    lifeTicks: 160,
+    damage: 5,
+    explosive: false,
+    thrown: true,
+  },
+};
+
+export const CHAINSAW = {
+  cutTicks: 5, // between cuts while it runs
+  damage: 1, // per cut
+  /** Where along the blade it cuts, from the player's centre, px. */
+  blade: [8, 12, 16, 20],
+  doubleTapTicks: 18, // at most, from one press to the next
+  friction: 0.97, // speed kept each tick once thrown
+  bounce: 0.5,
+  restSpeed: 0.6, // px per tick, below which it stops cutting and lies still
+  radius: 11, // within which it hits people as it spins past, px
 };
 
 /** The order that switching weapons goes through. */
-export const WEAPON_ORDER: WeaponKind[] = ['gun', 'rocketLauncher', 'fishGrenade'];
+export const WEAPON_ORDER: WeaponKind[] = ['gun', 'rocketLauncher', 'fishGrenade', 'chainsaw'];
 
 /** Damage by distance from the middle of an explosion. */
 export const BLAST = { radius: 40, damage: 3, coreRadius: 24, coreDamage: 6 };
@@ -52,7 +74,7 @@ export const LOOSE_BARREL = {
   wobble: 2.4, // how quickly its spin can change
   maxSpin: 8, // radians per second
   radius: 5,
-  hitDamage: 1, // to villagers it runs into
+  hitDamage: 1, // to anyone it runs into
 };
 /** How long a barrel takes to go off after another explosion destroys it. When shot, it's immediate. */
 export const BARREL_FUSE_TICKS = 10;

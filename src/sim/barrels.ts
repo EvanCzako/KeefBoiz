@@ -9,13 +9,13 @@ import type { World } from './world';
 
 const GROUPS = [5, 7] as const;
 const GROUP_SIZE = [1, 3] as const;
-const BY_BUILDING_CHANCE = 0.35; // houses and ruins; the rest are anywhere outdoors
+const BY_BUILDING_CHANCE = 0.35; // the rest are anywhere outdoors
 /** In tiles. Far enough apart that one group can't set off another, which would make for a lot of flashing. */
 const GROUP_SPACING = 9;
 const SPAWN_CLEARANCE = 7; // tiles
 
 export function placeBarrels(world: World, rng: Rng, spawn: Point, layout: Layout): void {
-  const buildings = [...layout.buildings, ...layout.ruins];
+  const { buildings } = layout;
   const groups: Point[] = [];
 
   const pickSpot = (): Point => {

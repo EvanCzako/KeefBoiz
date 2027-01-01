@@ -60,7 +60,18 @@ const RUBBLE: Record<PropKind, Rubble[]> = {
     }));
     return { bed: beds, bedFoot: beds };
   })(),
+  ...(() => {
+    const porcelain: Shade[] = [['#c3d0d8', '#f4f8f8'], ['#93a5b1', '#dbe5ea']];
+    const bath: Rubble[] = [{ chunks: [8, ...porcelain], sticks: [1, ...BRASS], specks: [8, ...porcelain] }];
+    return { bath, bathFoot: bath, toilet: [{ chunks: [7, ...porcelain], specks: [8, ...porcelain] }] };
+  })(),
+  tv: [{ sticks: [3, ...WOOD], chunks: [4, ...WOOD, ['#2b3540', '#5d7488']], specks: [9, ['#a9d8ee', '#a9d8ee'], ['#59656f', '#59656f']] }],
+  radio: [{ sticks: [4, ...WOOD], chunks: [2, ['#a8483f', '#d8705e']], specks: [6, ['#d3b67a', '#d3b67a'], ['#59656f', '#59656f']] }],
   outhouse: [{ sticks: [8, ['#7d654a', '#a68a64'], ['#5f4a35', '#7d654a']], chunks: [4, ['#5f4a35', '#7d654a']], specks: [6, ['#7c8a3a', '#7c8a3a']] }],
+  ...(() => {
+    const bench: Rubble[] = [{ sticks: [6, ['#8a5a36', '#b98150'], ['#6b4428', '#8a5a36']], chunks: [2, ...IRON], specks: [4, ['#b98150', '#b98150']] }];
+    return { benchLeft: bench, benchRight: bench, benchTop: bench, benchBottom: bench };
+  })(),
   boulder: [{ chunks: [11, ...STONE], specks: [9, ...STONE] }],
   stump: [{ sticks: [5, ['#6b4a2e', '#8a6542']], chunks: [3, ['#b98d5c', '#d9b27c']], specks: [6, ['#d9b27c', '#d9b27c']] }],
   log: [{ sticks: [7, ['#6b4a2e', '#8a6542']], chunks: [3, ['#b98d5c', '#d9b27c']], specks: [6, ['#56704f', '#56704f']] }],

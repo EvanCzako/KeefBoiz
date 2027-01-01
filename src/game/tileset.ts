@@ -175,7 +175,9 @@ const FIRST_GRASS = FIRST_WATER + WATER_VARIANTS * WATER_PHASES * SIDES; // whic
 const GRASS_VARIANTS = 8;
 const FIRST_PATH = FIRST_GRASS + GRASS_VARIANTS * 2 * SIDES; // x2: with and without shadow
 const PATH_VARIANTS = 6;
-const FIRST_WALL = FIRST_PATH + PATH_VARIANTS * 4 * SIDES; // x4: shadow or not, among grass or not
+const FIRST_SIDEWALK = FIRST_PATH + PATH_VARIANTS * 4 * SIDES; // x4: shadow or not, among grass or not
+const SIDEWALK_VARIANTS = 6;
+const FIRST_WALL = FIRST_SIDEWALK + SIDEWALK_VARIANTS * 2 * SIDES; // which sides have a kerb; x2: with and without shadow
 const FRAMES_PER_LOOK = DAMAGE_STAGES * SIDES;
 
 const firstFrame = {} as Record<WallTile, number>;
@@ -216,6 +218,10 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
     const grassy = grass !== 0 && grass === edges ? 1 : 0;
     return FIRST_PATH + ((random % PATH_VARIANTS) * 4 + grassy * 2 + shadow) * SIDES + edges;
   }
+  if (tile === Tile.Sidewalk) {
+    const kerbs = sidesWhere(tx, ty, (x, y) => isOutdoors(world.get(x, y)) && world.get(x, y) !== Tile.Sidewalk);
+    return FIRST_SIDEWALK + ((random % SIDEWALK_VARIANTS) * 2 + shadow) * SIDES + kerbs;
+  }
   if (tile === Tile.WoodFloor) {
     return FIRST_INDOOR + (indoorFloor(world, tx, ty, seed) * INDOOR_VARIANTS + (random % INDOOR_VARIANTS)) * 2 + shadow;
   }
@@ -252,6 +258,12 @@ function indoorFloor(world: World, tx: number, ty: number, seed: number): number
   if (!room) return main;
   const others = INDOOR_FLOORS.length - 1;
   return (main + 1 + (hash(room.x, room.y, seed + 1) % others)) % INDOOR_FLOORS.length;
+}
+
+/** Whether the floor here is plain enough for a rug to look right on it. */
+export function suitsRug(world: World, tx: number, ty: number, seed: number): boolean {
+  const floor = INDOOR_FLOORS[indoorFloor(world, tx, ty, seed)];
+  return floor !== drawCarpet && floor !== drawMosaic;
 }
 
 /** The overlay for `rock` reaching into this tile from its neighbours, or -1 for none. */
@@ -369,6 +381,9 @@ export function drawTileset(ctx: CanvasRenderingContext2D): void {
     }
     for (let i = 0; i < PATH_VARIANTS * 4; i++) {
       drawPath(at(FIRST_PATH + i * SIDES + sides), i >> 2, i % 2 === 1, sides, (i & 2) !== 0);
+    }
+    for (let i = 0; i < SIDEWALK_VARIANTS * 2; i++) {
+      drawSidewalk(at(FIRST_SIDEWALK + i * SIDES + sides), i >> 1, i % 2 === 1, sides);
     }
     for (let i = 0; i < WATER_VARIANTS * WATER_PHASES; i++) {
       const variant = Math.floor(i / WATER_PHASES);
@@ -512,6 +527,42 @@ function drawPath(fill: Fill, variant: number, shadow: boolean, edges: number, g
   if (shadow) fill('#322a28', 0, 0, S, 3);
   if (grassy) fray(fill, rng, edges, '#2b4230', '#3a332f', '#3b5a3c');
   else fray(fill, rng, edges, FLOOR, '#3a322f', '#453b38');
+}
+
+/** Square paving slabs, with a raised kerb along some sides. */
+function drawSidewalk(fill: Fill, variant: number, shadow: boolean, kerbs: number): void {
+  const rng = createRng(variant + 340);
+  const half = S / 2;
+  for (const y of [0, half]) {
+    for (const x of [0, half]) {
+      fill(['#55566a', '#5a5b6e', '#505164', '#575869'][int(rng, 4)], x, y, half, half);
+      fill('#666880', x, y, half - 1, 1); // lit edges
+      fill('#5f6177', x, y, 1, half - 1);
+      fill('#3e3f4e', x, y + half - 1, half, 1); // gaps between them
+      fill('#3e3f4e', x + half - 1, y, 1, half);
+    }
+  }
+  speckle(fill, rng, '#4a4b5c', 5);
+  if (variant < 2) {
+    // A crack
+    let x = 3 + int(rng, 8);
+    for (let y = 2 + int(rng, 3); y < 12; y++) {
+      fill('#3a3b49', x, y, 1, 1);
+      if (rng() < 0.5) x += rng() < 0.5 ? -1 : 1;
+    }
+  } else if (variant === 2) {
+    fill('#4f6a4c', half - 1, 3 + int(rng, 8), 1, 2); // moss in a gap
+    fill('#4f6a4c', 2 + int(rng, 9), half - 1, 3, 1);
+  }
+  if (shadow) fill('#33343f', 0, 0, S, 3);
+  const [top, face] = ['#84879c', '#2c2c38'];
+  if (kerbs & N) fill(top, 0, 0, S, 2);
+  if (kerbs & W) fill(top, 0, 0, 2, S);
+  if (kerbs & E) fill(top, S - 2, 0, 2, S);
+  if (kerbs & SOUTH) {
+    fill(top, 0, S - 4, S, 2);
+    fill(face, 0, S - 2, S, 2);
+  }
 }
 
 /** Bites unevenly into some sides of a tile, leaving a rim, and a few loose bits beyond it. */

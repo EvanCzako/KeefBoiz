@@ -1,5 +1,6 @@
 import { randomInt, type Rng } from './rng';
-import { buildHouse, buildRuin, digLake, wobblyOval, type Point, type Rect } from './structures';
+import { buildRow, moveRow, planRow, type Row } from './rows';
+import { buildHouse, digLake, wobblyOval, type Point, type Rect } from './structures';
 import { Tile, type World } from './world';
 
 // Decides where structures go. Most belong to a clearing: an open area dug into
@@ -12,8 +13,9 @@ export interface Clearing extends Point {
 export interface Layout {
   clearings: Clearing[];
   buildings: Rect[];
-  ruins: Rect[];
   lakes: Rect[];
+  /** Houses lined up along a sidewalk. They're in `buildings` too. */
+  rows: Row[];
 }
 
 const CLEARINGS = [2, 3] as const;
@@ -21,11 +23,15 @@ const CLEARING_RADIUS = [12, 16] as const;
 const CLEARING_SPACING = 30; // between centres, in tiles
 const HOUSES_PER_CLEARING = [3, 5] as const;
 const LAKE_CHANCE = 0.65; // per clearing; the first always has one
-const RUIN_CHANCE = 0.4; // per clearing
+
+// Rows of houses along a sidewalk
+const ROW_CHANCE = 0.9;
+const SECOND_ROW_CHANCE = 0.4; // given a first
+const ROW_TRIES = 400;
+const ROW_OPEN_FRACTION = 0.45; // they're big, so they can dig further into the rock
 
 // Out in the rest of the cave
 const STRAY_HOUSES = [1, 3] as const;
-const STRAY_RUINS = [1, 2] as const;
 const STRAY_LAKES = [0, 2] as const;
 
 const HOUSE_SIZE = [5, 8] as const;
@@ -59,7 +65,7 @@ export function digClearings(rng: Rng, cave: number[], open: Uint8Array, width: 
 }
 
 export function placeStructures(world: World, rng: Rng, spawn: Point, clearings: Clearing[]): Layout {
-  const layout: Layout = { clearings, buildings: [], ruins: [], lakes: [] };
+  const layout: Layout = { clearings, buildings: [], lakes: [], rows: [] };
   // Leave the middle of each clearing free for a well or campfire.
   const taken: Rect[] = clearings.map(({ tx, ty }) => ({ x: tx, y: ty, width: 1, height: 1 }));
 
@@ -97,20 +103,35 @@ export function placeStructures(world: World, rng: Rng, spawn: Point, clearings:
   const addHouse = (near?: Clearing) => {
     const site = findBuildingSite(near);
     if (!site) return;
-    buildHouse(world, rng, site, near);
+    buildHouse(world, rng, site, { facing: near });
     layout.buildings.push(site);
-  };
-  const addRuin = (near?: Clearing) => {
-    const site = findBuildingSite(near);
-    if (!site) return;
-    buildRuin(world, rng, site);
-    layout.ruins.push(site);
   };
   const addLake = (near?: Clearing) => {
     const site = findSite(lakeSize, near);
     if (!site) return;
     digLake(world, rng, site);
     layout.lakes.push(site);
+  };
+
+  const addRow = () => {
+    for (let tries = 0; tries < ROW_TRIES; tries++) {
+      const plan = planRow(rng, tries > ROW_TRIES / 3);
+      const { width, height } = plan;
+      const site = {
+        x: randomInt(rng, 2, Math.max(2, world.width - width - 2)),
+        y: randomInt(rng, 2, Math.max(2, world.height - height - 2)),
+        width,
+        height,
+      };
+      if (!isGoodSite(world, site, taken, spawn, ROW_OPEN_FRACTION)) continue;
+      const row = moveRow(plan, site.x, site.y);
+      buildRow(world, rng, row);
+      // Not the whole site, as others can go in the corners that it leaves.
+      taken.push(...row.houses, row.sidewalk);
+      layout.buildings.push(...row.houses);
+      layout.rows.push(row);
+      return;
+    }
   };
 
   const repeat = (range: readonly [number, number], add: () => void) => {
@@ -121,15 +142,17 @@ export function placeStructures(world: World, rng: Rng, spawn: Point, clearings:
     // Lakes are the biggest, so they get first pick of the space.
     if (i === 0 || rng() < LAKE_CHANCE) addLake(clearing);
     repeat(HOUSES_PER_CLEARING, () => addHouse(clearing));
-    if (rng() < RUIN_CHANCE) addRuin(clearing);
   });
+  if (rng() < ROW_CHANCE) {
+    addRow();
+    if (rng() < SECOND_ROW_CHANCE) addRow();
+  }
   repeat(STRAY_HOUSES, () => addHouse());
-  repeat(STRAY_RUINS, () => addRuin());
   repeat(STRAY_LAKES, () => addLake());
   return layout;
 }
 
-function isGoodSite(world: World, site: Rect, taken: Rect[], spawn: Point): boolean {
+function isGoodSite(world: World, site: Rect, taken: Rect[], spawn: Point, openFraction = MIN_OPEN_FRACTION): boolean {
   const { x, y, width, height } = site;
   // At least 2 from the map edge, so that the path never cuts into the border.
   if (x < 2 || y < 2 || x + width > world.width - 2 || y + height > world.height - 2) return false;
@@ -147,5 +170,5 @@ function isGoodSite(world: World, site: Rect, taken: Rect[], spawn: Point): bool
   for (let ty = y - 1; ty <= y + height; ty++) {
     for (let tx = x - 1; tx <= x + width; tx++) if (world.get(tx, ty) === Tile.Floor) open++;
   }
-  return open >= (width + 2) * (height + 2) * MIN_OPEN_FRACTION;
+  return open >= (width + 2) * (height + 2) * openFraction;
 }

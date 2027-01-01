@@ -1,10 +1,10 @@
 import Phaser from 'phaser';
-import { PROP_TYPES, type Facing, type Prop } from '../sim/props';
-import type { Player } from '../sim/simulation';
+import { isBench, footKind, PROP_TYPES, type Facing, type Prop } from '../sim/props';
+import { TICK_RATE, type Player } from '../sim/simulation';
 import { CharacterView, FEET_OFFSET } from './CharacterView';
 import { playerSheet, RIPPLE_FRAMES } from './textures';
 import type { Glow } from './Darkness';
-import { HELD_WEAPONS, MUZZLE_FLASH_LOOKS } from './weaponArt';
+import { chainsawTexture, HELD_WEAPONS, MUZZLE_FLASH_LOOKS } from './weaponArt';
 
 const WALK_FRAME_MS = 105;
 const WADE_FRAME_MS = 210;
@@ -13,7 +13,12 @@ const JUMP_IN_MS = 280;
 const JUMP_OUT_MS = 220; // quicker, since they're back to full speed
 const JUMP_HEIGHT = 6;
 const BED_DROP = 9; // how far down the bed they lie, which puts their head on the pillow, px
-const SNORE_MS = 1700; // for each Z to float up
+const SNORE_MS = 1700; // for each Z to float up, or bubble in the bath
+const STAGGER_MS = 550; // on fainting, before they fall
+const FALL_MS = 280;
+const STARS = 3; // circling their head afterwards
+const CHAIN_STEP_MS = 45;
+const BLOODY_MS = 12000; // how long a chainsaw stays that way after its last cut
 const SEAT_RAISE = 3; // how far sitting lifts their feet off the ground, px
 const SIT_MS = 160; // to get into or out of a chair
 const SIT_HOP = 4;
@@ -59,6 +64,9 @@ export class PlayerView extends CharacterView {
   private flashKind: keyof typeof FLASHES = 'gun';
   private flashAgeMs = Infinity;
   private readonly snore: Phaser.GameObjects.Image;
+  private readonly stars: Phaser.GameObjects.Image[];
+  private bloodyMs = 0;
+  private hasFainted = false;
   private wasSeated = false;
   /** Where they were drawn when they last sat down or got up, and how long ago that was. */
   private hop = { x: 0, y: 0, ms: SIT_MS };
@@ -76,6 +84,7 @@ export class PlayerView extends CharacterView {
     this.previous = { x: player.x, y: player.y };
     this.ripple = scene.add.image(player.x, player.y, 'ripple-0').setVisible(false);
     this.gun = scene.add.image(player.x, player.y, HELD_WEAPONS[player.weapon].key);
+    this.stars = Array.from({ length: STARS }, () => scene.add.image(0, 0, 'star').setDepth(flashDepth).setVisible(false));
     this.snore = scene.add.image(0, 0, 'snore').setDepth(flashDepth).setVisible(false);
     this.flash = scene.add.image(0, 0, 'muzzleFlash-0').setOrigin(0, 0.5).setDepth(flashDepth).setVisible(false);
   }
@@ -85,6 +94,11 @@ export class PlayerView extends CharacterView {
     this.flashKind = weapon;
     this.flashAgeMs = 0;
     this.flash.setTexture(`muzzleFlash-${look % MUZZLE_FLASH_LOOKS}`).setScale(FLASHES[weapon].size);
+  }
+
+  /** For when their chainsaw has cut someone. */
+  bloodySaw(): void {
+    this.bloodyMs = BLOODY_MS;
   }
 
   /** The light from their last shot, if there's any left. */
@@ -108,11 +122,18 @@ export class PlayerView extends CharacterView {
     deltaMs: number,
     depthAt: (feetY: number) => number,
   ): void {
-    const { player, previous } = this;
+    this.fadeFlash(deltaMs);
+    const { player } = this;
+    if (player.faintTicks > 0) {
+      this.faint(((player.faintTicks + alpha) * 1000) / TICK_RATE, deltaMs, depthAt);
+      return;
+    }
+    if (this.hasFainted) this.getUp();
+    const { previous } = this;
     const { aim, weapon, sickness } = player;
     const seatFacing = seat?.facing;
     const seated = seat !== undefined;
-    const lying = seat?.kind === 'bed';
+    const lying = seat !== undefined && footKind(seat.kind) !== undefined;
     if (seated !== this.wasSeated) {
       this.wasSeated = seated;
       this.hop = { x: previous.x, y: previous.y, ms: 0 };
@@ -145,8 +166,8 @@ export class PlayerView extends CharacterView {
     this.shadow.image.setVisible(!seated && this.submerged === 0);
     // In front of the chair and any table beside it, unless the chair is turned
     // away: then its back hides theirs.
-    const chairFeet = player.y + PROP_TYPES.chair.halfHeight;
-    // In bed, that's between its two halves, which tucks them in.
+    const chairFeet = player.y + Math.max(PROP_TYPES.chair.halfHeight, seat && isBench(seat.kind) ? PROP_TYPES[seat.kind].halfHeight : 0);
+    // In a bed or bath, that's between its two halves, which tucks them in.
     const depthY = lying ? player.y + PROP_TYPES.bed.halfHeight + 0.5 : seated ? chairFeet + (seatFacing === 'up' ? -0.3 : 1.5) : y + FEET_OFFSET;
     this.body.setDepth(depthAt(depthY));
 
@@ -164,10 +185,14 @@ export class PlayerView extends CharacterView {
       this.body.setFlipX(true);
     }
 
-    const gunX = x + handX;
-    const gunY = y + handY + this.bob + sink;
+    const now = this.body.scene.time.now;
+    // A running chainsaw judders about in their hands.
+    const judder = player.sawing ? Math.floor(now / CHAIN_STEP_MS) % 2 : 0;
+    this.bloodyMs = player.sawBackIn > 0 ? 0 : Math.max(0, this.bloodyMs - deltaMs); // the next one is clean
+    const gunX = x + handX + Math.cos(aim) * judder;
+    const gunY = y + handY + this.bob + sink + judder * 0.5;
     this.gun
-      .setTexture(key)
+      .setTexture(weapon === 'chainsaw' ? chainsawTexture(judder, this.bloodyMs > 0, true) : key)
       .setPosition(gunX, gunY)
       .setOrigin(hand.x / width, flipGun ? 1 - hand.y / height : hand.y / height)
       .setFlipY(flipGun)
@@ -180,9 +205,9 @@ export class PlayerView extends CharacterView {
     this.muzzle.x = gunX + Math.cos(aim) * along - Math.sin(aim) * across;
     this.muzzle.y = gunY + Math.sin(aim) * along + Math.cos(aim) * across;
     this.hideBelowWater(lying ? 0 : sink);
-    this.gun.setVisible(!lying);
+    this.gun.setVisible(!lying && !(weapon === 'chainsaw' && player.sawBackIn > 0));
     const snoring = lying && hopped === 1;
-    this.snore.setVisible(snoring);
+    this.snore.setVisible(snoring).setTexture(seat?.kind === 'bath' ? 'bubble' : 'snore');
     if (snoring) {
       const risen = (this.body.scene.time.now % SNORE_MS) / SNORE_MS;
       this.snore
@@ -194,8 +219,58 @@ export class PlayerView extends CharacterView {
     this.flashAgeMs += deltaMs;
   }
 
+  /** Staggers, falls over, then lies there seeing stars. */
+  private faint(ms: number, deltaMs: number, depthAt: (feetY: number) => number): void {
+    this.hasFainted = true;
+    const { x, y, aim, sickness } = this.player;
+    const still = { x: 0, y: 0 };
+    this.animate({ x, y, facing: aim, velocity: still, sickness, walkFrameMs: WALK_FRAME_MS, deltaMs, depthAt });
+    for (const image of [this.ripple, this.flash, this.snore]) image.setVisible(false);
+    this.flashAgeMs = Infinity;
+    this.body.setCrop();
+
+    const side = this.body.flipX ? -1 : 1;
+    const fallen = Phaser.Math.Clamp((ms - STAGGER_MS) / FALL_MS, 0, 1) ** 2;
+    if (fallen === 0) {
+      const sway = Math.sin((ms / STAGGER_MS) * Math.PI * 3);
+      this.body.setOrigin(0.5, 1).setAngle(sway * 8).setX(x + sway);
+    } else {
+      const standingY = y + FEET_OFFSET - this.body.height / 2;
+      this.body.setOrigin(0.5).setAngle(-90 * side * fallen).setPosition(x, Phaser.Math.Linear(standingY, y, fallen));
+    }
+    this.shadow.image.setVisible(fallen === 0);
+    // It slips out of their hand and lands beside them.
+    const { key } = HELD_WEAPONS[this.player.weapon];
+    this.gun
+      .setTexture(key)
+      .setVisible(true)
+      .setOrigin(0.5)
+      .setFlipY(false)
+      .setRotation(0.4 * side)
+      .setPosition(x + side * 6, y + Phaser.Math.Linear(0, 9, Math.min(1, ms / STAGGER_MS) ** 2))
+      .setDepth(depthAt(y + FEET_OFFSET + 1));
+
+    this.stars.forEach((star, i) => {
+      const turn = ms / 260 + (i * Math.PI * 2) / STARS;
+      star
+        .setVisible(fallen === 1)
+        .setPosition(Math.round(x - side * 6 + Math.cos(turn) * 8), Math.round(y - 9 + Math.sin(turn) * 3));
+    });
+  }
+
+  /** Back at the spawn, as if nothing had happened. */
+  private getUp(): void {
+    this.hasFainted = false;
+    this.wasSeated = false;
+    this.hop.ms = SIT_MS;
+    this.submerged = 0;
+    this.previous = { x: this.player.x, y: this.player.y };
+    this.body.setOrigin(0.5, 1).setAngle(0);
+    for (const star of this.stars) star.setVisible(false);
+  }
+
   destroy(): void {
-    for (const image of [this.body, this.gun, this.ripple, this.flash, this.snore, this.shadow.image]) image.destroy();
+    for (const image of [...this.stars, this.body, this.gun, this.ripple, this.flash, this.snore, this.shadow.image]) image.destroy();
   }
 
   /** Hops into water and back out of it, with splashes. Returns how far to lower the body, px. */

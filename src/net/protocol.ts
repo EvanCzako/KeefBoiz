@@ -1,6 +1,6 @@
 import { generateMap } from '../sim/generate';
 import type { Npc } from '../sim/npcs';
-import type { Bullet, GasCloud, Grenade, LooseBarrel, Player, PlayerInput, SimEvent, Simulation } from '../sim/simulation';
+import type { Bullet, GasCloud, Grenade, LooseBarrel, Player, PlayerInput, SimEvent, Simulation, ThrownSaw } from '../sim/simulation';
 import type { Tile, World } from '../sim/world';
 
 // What the host and guest say to each other. The host runs the only real
@@ -33,6 +33,7 @@ export interface Snapshot {
   bullets: Bullet[];
   grenades: Grenade[];
   looseBarrels: LooseBarrel[];
+  thrownSaws: ThrownSaw[];
   gasClouds: GasCloud[];
 }
 
@@ -45,13 +46,13 @@ export interface WorldChanges {
 const round = (value: number) => Math.round(value * 100) / 100;
 
 export function takeSnapshot(sim: Simulation): Snapshot {
-  const { tick, players, bullets, grenades, looseBarrels, gasClouds } = sim;
+  const { tick, players, bullets, grenades, looseBarrels, thrownSaws, gasClouds } = sim;
   const npcs = sim.npcs.map(
     ({ id, x, y, facing, hp, panicTicks, sickness }): NpcState =>
       [id, round(x), round(y), round(facing), hp, panicTicks, sickness.nauseaTicks, sickness.retchTicks],
   );
   // Copied, so that a message still waiting to be read doesn't change.
-  return structuredClone({ tick, players, npcs, bullets, grenades, looseBarrels, gasClouds });
+  return structuredClone({ tick, players, npcs, bullets, grenades, looseBarrels, thrownSaws, gasClouds });
 }
 
 /** Updates existing objects rather than replacing them, since views hold on to them. */
@@ -61,6 +62,7 @@ export function applySnapshot(sim: Simulation, snapshot: Snapshot): void {
   sim.bullets = merge(sim.bullets, snapshot.bullets);
   sim.grenades = merge(sim.grenades, snapshot.grenades);
   sim.looseBarrels = merge(sim.looseBarrels, snapshot.looseBarrels);
+  sim.thrownSaws = merge(sim.thrownSaws, snapshot.thrownSaws);
   sim.gasClouds = merge(sim.gasClouds, snapshot.gasClouds);
 
   const npcs = new Map(sim.npcs.map((npc) => [npc.id, npc]));

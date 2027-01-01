@@ -3,25 +3,29 @@ import type { Session } from '../net/sessions';
 import type { Npc } from '../sim/npcs';
 import { TICK_RATE, type Player, type PlayerInput, type SimEvent, type Simulation } from '../sim/simulation';
 import { isNight } from '../sim/daylight';
-import { facingStep, groundTile, isSwitchable, PROP_TYPES, type Prop, type PropKind } from '../sim/props';
+import { facingStep, footKind, groundTile, isBench, isFoot, isLamp, isSwitchable, PROP_TYPES, type Prop, type PropKind } from '../sim/props';
 import { WEAPONS } from '../sim/weapons';
 import { Tile, TILE_SIZE } from '../sim/world';
 import type { CharacterView } from './CharacterView';
+import { rugTexture } from './rugArt';
 import { rubbleTexture } from './rubbleArt';
-import { barrelFlameTexture, campfireTexture, switchTexture, propTexture } from './propArt';
+import { barrelFlameTexture, campfireTexture, switchTexture, propTexture, tvTexture } from './propArt';
 import { Ambience } from './Ambience';
 import { isInLampReach, paintRoomLight, type RoomLight } from './roomLight';
+import { showHearts } from './hearts';
 import { Darkness, type Glow } from './Darkness';
 import { GasView } from './GasView';
 import { GrenadeView } from './GrenadeView';
 import { LooseBarrelView } from './LooseBarrelView';
+import { ThrownSawView } from './ThrownSawView';
 import { NpcView } from './NpcView';
 import { Shadow } from './shadows';
 import { PlayerView } from './PlayerView';
 import { createTextures, debrisKey, PROP_KINDS, swayTexture } from './textures';
 import { EXPLOSION_FRAMES, HELD_WEAPONS } from './weaponArt';
-import { blendFrame, BLENDING_ROCKS, doorColor, hash, tileFrame, WALL_TILES, WATER_PHASES } from './tileset';
+import { blendFrame, BLENDING_ROCKS, doorColor, hash, suitsRug, tileFrame, WALL_TILES, WATER_PHASES } from './tileset';
 
+const FADE_MS = 450; // to black and back, around a restart
 const WATER_STEP_MS = 420;
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_FRAME_MS = 100; // after a stall, slow down rather than run a burst of ticks
@@ -30,9 +34,11 @@ const MUZZLE_BLEND_TICKS = 8; // how long a shot takes to drift from the barrel 
 const MAX_SCORCH_MARKS = 40;
 const HIDDEN_BY_TREE_ALPHA = 0.4; // so that you can see yourself behind one
 const MAX_PUDDLES = 60;
+const MAX_SPLATS = 70;
+const SAW_SMOKE_MS = 130; // between puffs, on average
 const PIXELS_TALL = 260; // roughly how much of the world is visible vertically
 
-const DEPTH = { scorch: 0.5, rubble: 0.55, puddle: 0.6, light: 1, shadow: 1.5, body: 2, bullet: 9, entity: 10, debris: 11, gas: 11.5, darkness: 11.8, halo: 12, explosion: 13, prompt: 14 };
+const DEPTH = { rug: 0.4, scorch: 0.5, rubble: 0.55, puddle: 0.6, light: 1, shadow: 1.5, body: 2, bullet: 9, entity: 10, debris: 11, gas: 11.5, darkness: 11.8, halo: 12, explosion: 13, prompt: 14 };
 /** Things standing lower on the screen are in front. */
 const entityDepth = (feetY: number) => DEPTH.entity + feetY / 10000;
 
@@ -58,6 +64,12 @@ const LIGHTS: Partial<Record<PropKind, Light>> = {
     height: 9,
     glow: { color: 0x265a80, scale: 1 },
     room: { reach: 0.55, spills: false, tint: 0x48b4ff, alpha: 0.15 },
+    halo: 'cold-halo',
+  },
+  tv: {
+    height: 13,
+    glow: { color: 0x3a5f82, scale: 1 },
+    room: { reach: 0.5, spills: false, tint: 0x78b0f0, alpha: 0.13 },
     halo: 'cold-halo',
   },
   sconce: {
@@ -88,7 +100,10 @@ const SWAY_STEP_MS = 420;
 const RUSTLE_EVERY = 11; // px walked through grass
 const GRASS_BITS = [0x4a6e45, 0x6f9a58, 0x3b5a3c];
 const LEAF_BITS = [0x7fb85c, 0x4f8a43];
+const LEAK_MS = 2600; // how long broken plumbing sprays for
+const LEAK_SPURT_MS = 130;
 const FIRE_STEP_MS = 110;
+const TV_STEP_MS = 1600; // slow, as its light shouldn't flash
 const BARREL_FLARE_MS = 1300; // how long until a burning barrel's flame grows
 const DAY_FIRELIGHT = 0.5; // sunlight mostly drowns it out
 /** From shots in flight. */
@@ -96,7 +111,7 @@ const BULLET_GLOW = { color: 0xffc060, scale: 0.28, alpha: 0.8 };
 const ROCKET_GLOW = { color: 0xff9848, scale: 0.9, alpha: 1 };
 const EXPLOSION_GLOW = { color: 0xffc890, scale: 1.8 };
 
-/** What's on screen for one prop. Only lamps, fridges, campfires and barrels have lights. */
+/** What's on screen for one prop. Only lamps, fridges, TVs, mushrooms, campfires and barrels have lights. */
 interface PropView {
   prop: Prop;
   image: Phaser.GameObjects.Image;
@@ -121,6 +136,8 @@ type Keys = Record<'W' | 'A' | 'S' | 'D' | 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'E
 export interface GameSceneData {
   session: Session;
   onNewMapKey: () => void;
+  /** For when everyone has fainted. */
+  onLevelLost: () => void;
 }
 
 /** Draws a Simulation and feeds it local input. Game rules belong in src/sim. */
@@ -150,6 +167,10 @@ export class GameScene extends Phaser.Scene {
   private fishBits!: Emitter;
   private vomit!: Emitter;
   private grenades!: Map<number, GrenadeView>;
+  private thrownSaws!: Map<number, ThrownSawView>;
+  /** Blood flung in one direction by a chainsaw. */
+  private spray!: Emitter;
+  private splats: Phaser.GameObjects.Image[] = [];
   private looseBarrels!: Map<number, LooseBarrelView>;
   private gasClouds!: Map<number, GasView>;
   private puddles: Phaser.GameObjects.Image[] = [];
@@ -164,12 +185,18 @@ export class GameScene extends Phaser.Scene {
   private waterTiles: [number, number][] = [];
   private waterPhase = 0;
   private accumulator = 0;
+  private onLevelLost!: () => void;
+  /** Kept when the scene restarts, so that the new level fades in. */
+  private isBlack = false;
+  /** Whether the mouse button has gone down since the last tick, however briefly. */
+  private clicked = false;
 
   constructor() {
     super('game');
   }
 
-  create({ session, onNewMapKey }: GameSceneData): void {
+  create({ session, onNewMapKey, onLevelLost }: GameSceneData): void {
+    this.onLevelLost = onLevelLost;
     createTextures(this);
 
     this.session = session;
@@ -181,17 +208,21 @@ export class GameScene extends Phaser.Scene {
 
     this.night = isNight(this.sim.seed);
     this.createMap();
+    this.layRugs();
     this.debris = new Map([...WALL_TILES, ...PROP_KINDS].map((source) => [source, this.createDebris(source)]));
     this.props = new Map([...this.sim.world.props].map((prop) => [prop.id, this.createProp(prop)]));
     this.smoke = this.createPuffs('smoke', { speed: 28, lifespan: 700 });
     this.fire = this.createPuffs('fire', { speed: 130, lifespan: 380 });
     this.scorchMarks = [];
     this.blood = this.createPuffs('blood', { speed: 60, lifespan: 420 });
+    this.spray = this.createPuffs('blood', { speed: 135, lifespan: 480 });
     this.gasPuffs = this.createPuffs('gasPuff', { speed: 90, lifespan: 700 });
     this.fishBits = this.createPuffs('fishBit', { speed: 110, lifespan: 500 });
     this.vomit = this.createPuffs('vomitDrop', { speed: 35, lifespan: 350 });
     this.grenades = new Map();
     this.looseBarrels = new Map();
+    this.thrownSaws = new Map();
+    this.splats = [];
     this.gasClouds = new Map();
     this.puddles = [];
     this.npcs = new Map(
@@ -216,6 +247,8 @@ export class GameScene extends Phaser.Scene {
     this.pressed = { interact: false, switchWeapon: false };
     this.keys.E.on('down', () => (this.pressed.interact = true));
     this.keys.Q.on('down', () => (this.pressed.switchWeapon = true));
+    this.clicked = false;
+    this.input.on('pointerdown', () => (this.clicked = true));
     keyboard.on('keydown-R', onNewMapKey);
   }
 
@@ -227,15 +260,34 @@ export class GameScene extends Phaser.Scene {
       for (const player of this.players.values()) player.beforeTick();
       for (const npc of this.npcs.values()) npc.beforeTick();
       Object.assign(input, this.pressed);
+      input.fire = this.input.activePointer.isDown || this.clicked;
+      this.clicked = false;
       this.pressed = { interact: false, switchWeapon: false };
       for (const event of this.session.advance(input)) this.handleEvent(event);
+      if (this.sim.isOver) {
+        this.onLevelLost();
+        break;
+      }
     }
+    this.fade();
+    showHearts(this.me.hp);
     this.drawEntities(this.accumulator / TICK_MS, delta);
     this.animateLights(time);
     this.animateWater(time);
     this.swayPlants(time);
     this.ambience.update(delta, this.props.values());
     this.darkness?.draw(this.glows(), this.me);
+  }
+
+  /** To black just before a player who has fainted gets up or the level restarts, and back in afterwards. */
+  private fade(): void {
+    const { me, sim } = this;
+    const shouldBeBlack = me.faintTicks > 0 && sim.ticksUntilUp(me) * TICK_MS <= FADE_MS;
+    if (shouldBeBlack === this.isBlack) return;
+    this.isBlack = shouldBeBlack;
+    const camera = this.cameras.main;
+    if (shouldBeBlack) camera.fadeOut(FADE_MS);
+    else camera.fadeIn(FADE_MS);
   }
 
   /** Everything giving off light at the moment. */
@@ -265,8 +317,8 @@ export class GameScene extends Phaser.Scene {
       moveX: axis(A.isDown || LEFT.isDown, D.isDown || RIGHT.isDown),
       moveY: axis(W.isDown || UP.isDown, S.isDown || DOWN.isDown),
       aim: Math.atan2(target.y - this.me.y, target.x - this.me.x),
-      fire: pointer.isDown,
       // Set per tick in update()
+      fire: false,
       interact: false,
       switchWeapon: false,
     };
@@ -275,7 +327,7 @@ export class GameScene extends Phaser.Scene {
   private handleEvent(event: SimEvent): void {
     switch (event.type) {
       case 'shot':
-        if (event.weapon !== 'fishGrenade') this.players.get(event.playerId)?.shoot(event.weapon, this.sim.tick);
+        if (event.weapon === 'gun' || event.weapon === 'rocketLauncher') this.players.get(event.playerId)?.shoot(event.weapon, this.sim.tick);
         if (WEAPONS[event.weapon].explosive) {
           const muzzle = this.players.get(event.playerId)?.muzzle ?? event;
           this.smoke.explode(5, muzzle.x, muzzle.y);
@@ -292,6 +344,12 @@ export class GameScene extends Phaser.Scene {
       case 'vomited':
         this.addPuddle(event.x, event.y, event.facing);
         break;
+      case 'playerHurt':
+      case 'playerFainted':
+        this.players.get(event.id)?.hurt();
+        this.blood.explode(event.type === 'playerHurt' ? 5 : 10, event.x, event.y - 4);
+        if (event.id === this.me.id) this.shake(120, 0.004);
+        break;
       case 'npcHurt':
         this.npcs.get(event.id)?.hurt();
         this.blood.explode(5, event.x, event.y - 4);
@@ -300,6 +358,11 @@ export class GameScene extends Phaser.Scene {
         this.npcs.get(event.id)?.die(DEPTH.body);
         this.npcs.delete(event.id);
         this.blood.explode(14, event.x, event.y - 4);
+        break;
+      case 'sawed':
+        this.sprayBlood(event.x, event.y, event.angle, event.killed);
+        if (event.playerId !== null) this.players.get(event.playerId)?.bloodySaw();
+        this.shake(60, 0.0015);
         break;
       case 'explosion':
         this.showExplosion(event.x, event.y);
@@ -318,11 +381,12 @@ export class GameScene extends Phaser.Scene {
         break;
       case 'propDamaged':
         this.debris.get(event.kind)?.explode(4, event.x, event.y);
-        if (event.kind !== 'bed') this.wobble(event.id); // its two halves would come apart
+        if (!footKind(event.kind) && !isBench(event.kind)) this.wobble(event.id); // its two halves would come apart
         break;
       case 'propDestroyed':
         this.debris.get(event.kind)?.explode(16, event.x, event.y);
         this.leaveRubble(event.id);
+        if (event.kind === 'toilet' || event.kind === 'bath') this.springLeak(event.id);
         this.removeProp(event.id);
         this.shake(60, 0.0015);
         break;
@@ -348,6 +412,7 @@ export class GameScene extends Phaser.Scene {
     for (const view of this.players.values()) {
       const { seat } = view.player;
       view.update(alpha, seat ? this.sim.chairOf(seat) : undefined, isWading, delta, entityDepth);
+      if (view.player.sawing && Math.random() < delta / SAW_SMOKE_MS) this.smoke.explode(1, view.body.x, view.body.y - 8);
     }
 
     this.fadeTrees(delta);
@@ -364,6 +429,8 @@ export class GameScene extends Phaser.Scene {
       return new LooseBarrelView(this, barrel, DEPTH.body, DEPTH.halo, leaveTrail);
     });
     for (const barrel of this.looseBarrels.values()) barrel.update(alpha, delta, entityDepth);
+    syncViews(this.thrownSaws, this.sim.thrownSaws, (saw) => new ThrownSawView(this, saw, DEPTH.body));
+    for (const saw of this.thrownSaws.values()) saw.update(alpha, delta, entityDepth);
     syncViews(this.gasClouds, this.sim.gasClouds, (cloud) => new GasView(this, cloud, DEPTH.gas));
     for (const cloud of this.gasClouds.values()) cloud.update(this.time.now);
 
@@ -482,7 +549,7 @@ export class GameScene extends Phaser.Scene {
       this.prompt.setPosition((target.tx + 0.5) * TILE_SIZE, doorY + offset);
     } else if (target?.type === 'seat') {
       const { tx, ty } = target.prop;
-      const height = target.prop.kind === 'bed' ? 24 : 18;
+      const height = footKind(target.prop.kind) ? 24 : 18;
       this.prompt.setPosition((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE - height);
     } else if (target?.type === 'switch') {
       const { image } = this.props.get(target.prop.id)!;
@@ -507,6 +574,14 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private layRugs(): void {
+    const { world, seed } = this.sim;
+    for (const { x, y, width, height } of world.rugs) {
+      if (!suitsRug(world, x, y, seed)) continue;
+      this.add.image(x * TILE_SIZE, y * TILE_SIZE, rugTexture(hash(x, y, seed), width, height)).setOrigin(0).setDepth(DEPTH.rug);
+    }
+  }
+
   private refreshTile(tx: number, ty: number): void {
     if (!this.sim.world.inBounds(tx, ty)) return;
     this.layer.putTileAt(tileFrame(this.sim.world, tx, ty, this.sim.seed, this.waterPhase), tx, ty);
@@ -528,9 +603,9 @@ export class GameScene extends Phaser.Scene {
     return new NpcView(this, npc, hash(npc.id, 0, this.sim.seed), DEPTH.halo, this.night, DEPTH.shadow);
   }
 
-  /** A random number that picks a prop's look. Both halves of a bed get the same. */
+  /** A random number that picks a prop's look. Both halves of a bed or bath get the same. */
   private lookOf({ kind, tx, ty }: Prop): number {
-    return hash(tx, kind === 'bedFoot' ? ty - 1 : ty, this.sim.seed);
+    return hash(tx, isFoot(kind) ? ty - 1 : ty, this.sim.seed);
   }
 
   private createProp(prop: Prop): PropView {
@@ -581,6 +656,26 @@ export class GameScene extends Phaser.Scene {
     this.add
       .image((ground.tx + 0.5) * TILE_SIZE, (ground.ty + 0.5) * TILE_SIZE, rubbleTexture(kind, this.lookOf(view.prop)))
       .setDepth(DEPTH.rubble);
+  }
+
+  /** Broken plumbing sprays for a while, and floods the floor around it. */
+  private springLeak(id: number): void {
+    const view = this.props.get(id);
+    if (!view) return;
+    const { tx, ty } = view.prop;
+    const x = (tx + 0.5) * TILE_SIZE;
+    const y = (ty + 0.5) * TILE_SIZE;
+    this.droplets.explode(16, x, y);
+    this.time.addEvent({ delay: LEAK_SPURT_MS, repeat: LEAK_MS / LEAK_SPURT_MS, callback: () => this.droplets.explode(3, x, y - 2) });
+    [[0, 0], [0, 1], [-1, 0], [1, 0]].forEach(([dx, dy], i) => {
+      if (this.sim.world.isSolid(tx + dx, ty + dy)) return;
+      const puddle = this.add
+        .image(x + dx * 12, y + 2 + dy * 10, `waterPuddle-${i % 3}`)
+        .setDepth(DEPTH.rubble - 0.01) // so that the pieces show
+        .setScale(0.1)
+        .setAlpha(0.8);
+      this.tweens.add({ targets: puddle, scale: 1, delay: i * 450, duration: 1300, ease: 'Quad.Out' });
+    });
   }
 
   private removeProp(id: number): void {
@@ -651,6 +746,26 @@ export class GameScene extends Phaser.Scene {
     if (this.puddles.length > MAX_PUDDLES) this.puddles.shift()!.destroy();
   }
 
+  /** Mostly the way the chainsaw is cutting, with some landing on the ground. */
+  private sprayBlood(x: number, y: number, angle: number, killed: boolean): void {
+    const degrees = Phaser.Math.RadToDeg(angle);
+    this.spray.setEmitterAngle({ min: degrees - 38, max: degrees + 38 });
+    this.spray.explode(killed ? 26 : 9, x, y - 4);
+    for (let i = killed ? 4 : 1; i > 0; i--) {
+      const direction = angle + Phaser.Math.FloatBetween(-0.8, 0.8);
+      const distance = Phaser.Math.FloatBetween(3, killed ? 24 : 16);
+      const [px, py] = [x + Math.cos(direction) * distance, y + 4 + Math.sin(direction) * distance * 0.8];
+      if (!this.sim.world.isDryLand(Math.floor(px / TILE_SIZE), Math.floor(py / TILE_SIZE))) continue;
+      this.splats.push(
+        this.add
+          .image(Math.round(px), Math.round(py), `bloodSplat-${Phaser.Math.Between(0, 3)}`)
+          .setDepth(DEPTH.puddle)
+          .setFlipX(Math.random() < 0.5),
+      );
+      if (this.splats.length > MAX_SPLATS) this.splats.shift()!.destroy();
+    }
+  }
+
   private wobble(id: number): void {
     const view = this.props.get(id);
     if (!view) return;
@@ -667,7 +782,7 @@ export class GameScene extends Phaser.Scene {
     for (const [tx, ty] of this.waterTiles) this.refreshTile(tx, ty);
   }
 
-  /** Faulty lamps stay lit most of the time, with spells of stuttering. Fridges are lit while open. Campfires dance. */
+  /** Faulty lamps stay lit most of the time, with spells of stuttering. Fridges are lit while open. TVs change picture. Campfires dance. */
   private animateLights(time: number): void {
     for (const { prop } of this.staleRoomLights) {
       const { tx, ty } = groundTile(prop);
@@ -685,11 +800,12 @@ export class GameScene extends Phaser.Scene {
         if (prop.kind === 'campfire') image.setTexture(campfireTexture(step));
         for (const light of lights) light.setAlpha((0.8 + (hash(step, prop.id, 3) % 5) * 0.05) * (this.night ? 1 : DAY_FIRELIGHT));
       }
-      if (!isSwitchable(prop.kind)) continue;
+      if (!isSwitchable(prop.kind) && !isLamp(prop.kind)) continue;
       const stuttering = hash(Math.floor(time / 1300), prop.id, 1) % 5 < 2;
       const powered = !prop.flickers || !stuttering || hash(Math.floor(time / 70), prop.id, 2) % 2 === 0;
       const on = prop.on && powered;
-      const texture = switchTexture(prop.kind, on, prop.facing);
+      const texture =
+        prop.kind === 'tv' && on ? tvTexture(Math.floor(time / TV_STEP_MS) + prop.id) : switchTexture(prop.kind, on, prop.facing);
       if (image.texture.key !== texture) image.setTexture(texture);
       for (const light of lights) light.setVisible(on);
     }

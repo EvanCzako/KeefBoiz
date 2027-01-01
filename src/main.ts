@@ -21,6 +21,10 @@ const sceneData = (): GameSceneData => ({
     const next = session.newMap(randomSeed());
     if (next) play(next);
   },
+  onLevelLost: () => {
+    const again = session.newMap(session.sim.seed);
+    if (again) play(again);
+  },
 });
 
 function play(next: Session): void {

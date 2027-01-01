@@ -21,6 +21,7 @@ export const Tile = {
   Path: 14,
   InnerDoor: 15, // between rooms of a building, closed
   InnerDoorOpen: 16,
+  Sidewalk: 17,
 } as const;
 export type Tile = (typeof Tile)[keyof typeof Tile];
 
@@ -43,6 +44,7 @@ export const MAX_HP: Record<Tile, number> = {
   [Tile.Path]: 0,
   [Tile.InnerDoor]: 2,
   [Tile.InnerDoorOpen]: 0,
+  [Tile.Sidewalk]: 0,
 };
 
 const NOT_SOLID: ReadonlySet<Tile> = new Set([
@@ -53,6 +55,7 @@ const NOT_SOLID: ReadonlySet<Tile> = new Set([
   Tile.Pier,
   Tile.Grass,
   Tile.Path,
+  Tile.Sidewalk,
   Tile.InnerDoorOpen,
 ]);
 const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
@@ -65,7 +68,8 @@ const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
 ]);
 
 /** Whether this is open ground outside a building. */
-export const isOutdoors = (tile: Tile) => tile === Tile.Floor || tile === Tile.Grass || tile === Tile.Path;
+export const isOutdoors = (tile: Tile) =>
+  tile === Tile.Floor || tile === Tile.Grass || tile === Tile.Path || tile === Tile.Sidewalk;
 
 export const isWindow = (tile: Tile) => tile === Tile.Window || tile === Tile.WoodWindow;
 
@@ -85,10 +89,12 @@ export const contains = ({ x, y, width, height }: Rect, tx: number, ty: number) 
 export type DamageResult = 'none' | 'damaged' | 'destroyed';
 
 export class World {
-  /** Every house and ruin, walls included. They stay listed however damaged they get. */
+  /** Every house, walls included. They stay listed however damaged they get. */
   readonly buildings: Rect[] = [];
   /** Closets and side rooms within buildings. Each includes any outer walls beside it, but not the walls dividing it off. */
   readonly rooms: Rect[] = [];
+  /** What rugs cover, in tiles. Purely for show. */
+  readonly rugs: Rect[] = [];
   private readonly tiles: Uint8Array;
   private readonly hp: Uint8Array;
   private readonly propsByTile = new Map<number, Prop>();
@@ -127,7 +133,7 @@ export class World {
     return !NOT_SOLID.has(this.get(tx, ty));
   }
 
-  /** The house or ruin that this is within, if any. */
+  /** The house that this is within, if any. */
   buildingAt(tx: number, ty: number): Rect | undefined {
     return this.buildings.find((building) => contains(building, tx, ty));
   }

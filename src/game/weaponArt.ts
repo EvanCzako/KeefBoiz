@@ -66,6 +66,16 @@ export const HELD_WEAPONS: Record<WeaponKind, HeldWeapon> = {
         '....ooo...........',
       ]),
   },
+  chainsaw: {
+    key: 'chainsaw-0-held',
+    width: 22,
+    height: 9,
+    hand: { x: 3.5, y: 6.5 },
+    muzzle: { x: 21, y: 5 },
+    shotKey: 'chainsaw-0', // unused, since it has a view of its own
+    bulky: true,
+    paint: (ctx) => drawChainsaw(ctx, 0, false, true),
+  },
   fishGrenade: {
     key: 'held-fishGrenade',
     width: 17,
@@ -88,6 +98,29 @@ export const HELD_WEAPONS: Record<WeaponKind, HeldWeapon> = {
       ]),
   },
 };
+
+/** `chain` steps as it runs. A thrown one has no hand on it. */
+export const chainsawTexture = (chain: number, isBloody: boolean, isHeld: boolean) =>
+  `chainsaw-${chain % 2}${isBloody ? '-bloody' : ''}${isHeld ? '-held' : ''}`;
+
+function drawChainsaw(ctx: CanvasRenderingContext2D, chain: number, isBloody: boolean, isHeld: boolean): void {
+  const steel = { t: '#c9ced8', T: '#6c7284', L: '#e4e8f0', l: '#a2a8bd' };
+  const blood = { t: '#d8453c', T: '#8a2229', L: '#c23a35', l: '#a2a8bd' };
+  const colors = { ...HAND, ...(isBloody ? blood : steel), R: '#f2a03c', r: '#d9782c', d: '#9c4f22', k: '#3a3440', y: '#f4e3b0' };
+  if (!isHeld) Object.assign(colors, { s: colors.r, S: colors.d });
+  const teeth = chain === 0 ? 'tT.tT.tT.' : '.tT.tT.tT';
+  drawPixels(ctx, colors, [
+    '...oooooo.............',
+    '..okkkkkko............',
+    `.ooooooookoo${teeth}.`,
+    'oRRRRRRRRkoooooooooo..',
+    'orryyrrrrkoLLLLLLLLLo.',
+    'orryyrrrrkollllLllllLo',
+    'oossSoddddoooooooooo..',
+    `.osSSooooooo${[...teeth].reverse().join('')}.`,
+    '..ooo.................',
+  ]);
+}
 
 export const GAS_PUFFS = 4;
 const GAS_SIZE = 34;
@@ -127,6 +160,22 @@ export const MUZZLE_FLASH_LOOKS = MUZZLE_FLASHES.length;
 
 export const WEAPON_ART: Art[] = [
   ...Object.values(HELD_WEAPONS),
+  ...[0, 1].flatMap((chain) =>
+    [false, true].flatMap((isBloody) =>
+      [false, true].map((isHeld) => ({
+        key: chainsawTexture(chain, isBloody, isHeld),
+        width: 22,
+        height: 9,
+        paint: (ctx: CanvasRenderingContext2D) => drawChainsaw(ctx, chain, isBloody, isHeld),
+      })),
+    ),
+  ).filter(({ key }) => key !== HELD_WEAPONS.chainsaw.key), // already there
+  ...[0, 1, 2, 3].map((i) => ({
+    key: `bloodSplat-${i}`,
+    width: 16,
+    height: 10,
+    paint: (ctx: CanvasRenderingContext2D) => drawBloodSplat(ctx, i),
+  })),
   {
     key: 'bullet',
     width: 5,
@@ -262,6 +311,23 @@ function drawPuddle(ctx: CanvasRenderingContext2D, variant: number): void {
       const chunk = (x * 7 + y * 13 + variant * 5) % 17;
       ctx.fillStyle =
         distance > 0.8 ? '#5f7a22' : chunk === 0 ? '#e0a848' : chunk === 5 ? '#dcf088' : dy < -0.1 ? '#b8d850' : '#94b838';
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+/** A few drops that have landed together. */
+function drawBloodSplat(ctx: CanvasRenderingContext2D, variant: number): void {
+  const drops = [[8, 5, 3.4], [3, 3, 1.4], [13, 7, 1.7], [12, 2, 1], [4, 8, 1.2]];
+  for (let y = 0; y < 10; y++) {
+    for (let x = 0; x < 16; x++) {
+      const isWet = (px: number, py: number) =>
+        drops.some(([dx, dy, size], i) => {
+          const shiftX = Math.sin(variant * 2.1 + i * 1.7) * 1.5;
+          return Math.hypot((px + 0.5 - dx - shiftX) * 0.8, py + 0.5 - dy) < size * (0.8 + 0.2 * Math.sin(variant * 3 + i));
+        });
+      if (!isWet(x, y)) continue;
+      ctx.fillStyle = !isWet(x, y + 1) ? '#5e1a20' : !isWet(x, y - 1) ? '#b5383a' : '#8a2229';
       ctx.fillRect(x, y, 1, 1);
     }
   }

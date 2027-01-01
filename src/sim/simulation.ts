@@ -9,10 +9,11 @@ import {
   think,
   type Npc,
 } from './npcs';
+import { FAINT_TICKS, fullHealth, recover, type Health } from './health';
 import { createRng, type Rng } from './rng';
-import { facingStep, isSwitchable, PROP_TYPES, type Prop, type PropKind } from './props';
+import { footKind, isBench, isFoot, otherHalf, facingStep, isSwitchable, PROP_TYPES, type Prop, type PropKind } from './props';
 import { healthy, stepSickness, type Sickness } from './sickness';
-import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, GAS, LOOSE_BARREL, PIERCE_CHANCE, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
+import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, GAS, LOOSE_BARREL, PIERCE_CHANCE, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
 import { isClosedDoor, isOpenDoor, isWindow, Tile, TILE_SIZE, type World } from './world';
 
 // The game rules. Nothing in src/sim may import Phaser or touch the DOM: that
@@ -25,7 +26,8 @@ const PLAYER_SPEED = 110; // px/s
 const BODY_HALF = 5; // half the collision box of players and npcs, px
 const MUZZLE_DISTANCE = 8;
 const REACH = 24; // from the player's centre to the middle of the thing they're using, px
-const STEP_ASIDE = 11; // from the middle of a chair to just clear of it, px
+const AIM_PREFERENCE = 3; // px closer that something seems for being aimed at
+const STEP_CLEAR = 1; // how far from a chair or bed they stand on getting up, px
 const SEATED_THROW_DISTANCE = 7.5; // far enough to clear their own chair, but not reach a wall, px
 const WADING_SPEED = 0.45; // as a fraction of walking speed
 const RETCHING_SPEED = 0.3; // how fast players can still shuffle along, as a fraction
@@ -34,6 +36,7 @@ const GRENADE_FRICTION = 0.965; // speed kept each tick
 const GRENADE_BOUNCE = 0.5; // speed kept on hitting a wall
 const SCARE_RANGE = 3; // how far explosions frighten npcs, in blast radii
 const BULLET_SUBSTEPS = 3;
+const LONG_AGO = -1000; // ticks
 
 /** Everything a player can do in one tick. Plain data, so it can be sent over a network. */
 export interface PlayerInput {
@@ -46,13 +49,20 @@ export interface PlayerInput {
   switchWeapon: boolean;
 }
 
-export interface Player {
+export interface Player extends Health {
   id: number;
   x: number;
   y: number;
   aim: number;
   weapon: WeaponKind;
   cooldown: number;
+  /** Whether fire was held last tick, and when it was last pressed, for spotting double taps. */
+  wasFiring: boolean;
+  pressedAt: number;
+  /** Whether their chainsaw is running. */
+  sawing: boolean;
+  /** Ticks until they have another chainsaw, after throwing one. */
+  sawBackIn: number;
   sickness: Sickness;
   seat: Seat | null;
 }
@@ -106,6 +116,21 @@ export interface LooseBarrel {
   ticksLeft: number;
 }
 
+/** A chainsaw spinning through the air, or lying where it stopped. */
+export interface ThrownSaw {
+  id: number;
+  x: number;
+  y: number;
+  vx: number; // px per tick
+  vy: number;
+  ticksLeft: number;
+  isBloody: boolean;
+  /** Everyone and everything it's already cut on its way through. */
+  hitIds: number[];
+}
+
+export const isResting = ({ vx, vy }: ThrownSaw) => vx === 0 && vy === 0;
+
 export interface GasCloud {
   id: number;
   x: number;
@@ -122,8 +147,11 @@ export function gasRadius({ ticksLeft }: GasCloud): number {
 /** Things that happened during a tick, for rendering, sound and (later) networking. */
 export type SimEvent =
   | { type: 'shot'; weapon: WeaponKind; playerId: number; x: number; y: number; angle: number }
+  | { type: 'playerHurt' | 'playerFainted'; id: number; x: number; y: number }
   | { type: 'npcHurt' | 'npcDied'; id: number; x: number; y: number }
   | { type: 'gasReleased'; x: number; y: number; from: 'fish' | 'outhouse' }
+  /** A chainsaw went through someone, cutting in the direction of `angle`. `playerId` is null if it was thrown. */
+  | { type: 'sawed'; x: number; y: number; angle: number; killed: boolean; playerId: number | null }
   /** `facing` is in radians. */
   | { type: 'vomited'; x: number; y: number; facing: number }
   | { type: 'explosion'; x: number; y: number }
@@ -155,6 +183,7 @@ export class Simulation {
   bullets: Bullet[] = [];
   grenades: Grenade[] = [];
   gasClouds: GasCloud[] = [];
+  thrownSaws: ThrownSaw[] = [];
   looseBarrels: LooseBarrel[] = [];
   /** Ones still standing. */
   private burningBarrels: { prop: Prop; ticksLeft: number }[] = [];
@@ -184,8 +213,13 @@ export class Simulation {
       aim: 0,
       weapon: WEAPON_ORDER[0],
       cooldown: 0,
+      wasFiring: false,
+      pressedAt: LONG_AGO,
+      sawing: false,
+      sawBackIn: 0,
       sickness: healthy(),
       seat: null,
+      ...fullHealth(),
     };
     this.players.push(player);
     return player;
@@ -204,12 +238,20 @@ export class Simulation {
     this.stepGas(events);
     for (const npc of this.npcs) this.stepNpc(npc);
     this.grenades = this.grenades.filter((grenade) => this.stepGrenade(grenade, events));
+    this.thrownSaws = this.thrownSaws.filter((saw) => this.stepThrownSaw(saw, events));
     this.bullets = this.bullets.filter((bullet) => this.stepBullet(bullet, events));
     this.stepBarrels(events);
     return events;
   }
 
   private stepPlayer(player: Player, input: PlayerInput | undefined, events: SimEvent[]): void {
+    player.sawing = false;
+    if (player.sawBackIn > 0) player.sawBackIn--;
+    if (player.faintTicks > 0) {
+      this.stepFainted(player);
+      return;
+    }
+    recover(player);
     if (player.cooldown > 0) player.cooldown--;
     if (player.seat && !this.chairOf(player.seat)) player.seat = null; // it broke under them
     if (!input) return;
@@ -231,10 +273,20 @@ export class Simulation {
     if (!player.seat) this.moveBody(player, input.moveX * scale, input.moveY * scale, true);
     if (input.switchWeapon) {
       player.weapon = WEAPON_ORDER[(WEAPON_ORDER.indexOf(player.weapon) + 1) % WEAPON_ORDER.length];
+      player.pressedAt = LONG_AGO;
     }
     player.aim = input.aim;
 
-    if (input.fire && player.cooldown === 0 && !retching && !this.isInBed(player)) {
+    const pressed = input.fire && !player.wasFiring;
+    const doubleTapped = pressed && this.tick - player.pressedAt <= CHAINSAW.doubleTapTicks;
+    if (pressed) player.pressedAt = doubleTapped ? LONG_AGO : this.tick;
+    player.wasFiring = input.fire;
+    if (player.weapon === 'chainsaw') {
+      if (input.fire && !retching && !this.isLyingDown(player)) this.useChainsaw(player, doubleTapped, events);
+      return;
+    }
+
+    if (input.fire && player.cooldown === 0 && !retching && !this.isLyingDown(player)) {
       const weapon = WEAPONS[player.weapon];
       player.cooldown = weapon.cooldownTicks;
       const dx = Math.cos(input.aim);
@@ -260,10 +312,144 @@ export class Simulation {
         vx: dx * weapon.speed,
         vy: dy * weapon.speed,
         life: weapon.lifeTicks,
-        lastPropId: 0,
+        // Someone on a bench can shoot across the other half of it.
+        lastPropId: this.besideOnBench(player)?.id ?? 0,
       });
       events.push({ type: 'shot', weapon: player.weapon, playerId: player.id, x, y, angle: input.aim });
     }
+  }
+
+  private useChainsaw(player: Player, isThrow: boolean, events: SimEvent[]): void {
+    // Still waiting for a new one, or slowed by the last weapon.
+    if (player.sawBackIn > 0 || player.cooldown > CHAINSAW.cutTicks) return;
+    const { aim } = player;
+    const [dx, dy] = [Math.cos(aim), Math.sin(aim)];
+    if (isThrow) {
+      const { speed, lifeTicks, cooldownTicks } = WEAPONS.chainsaw;
+      const reach = player.seat ? SEATED_THROW_DISTANCE : 0;
+      const [x, y] = [player.x + dx * reach, player.y + dy * reach];
+      const [vx, vy] = [dx * speed * DT, dy * speed * DT];
+      this.thrownSaws.push({ id: this.nextId++, x, y, vx, vy, ticksLeft: lifeTicks, isBloody: false, hitIds: [] });
+      player.sawBackIn = cooldownTicks;
+      events.push({ type: 'shot', weapon: 'chainsaw', playerId: player.id, x, y, angle: aim });
+      return;
+    }
+
+    player.sawing = true;
+    if (player.cooldown > 0) return;
+    player.cooldown = CHAINSAW.cutTicks;
+    // Along the blade, until something solid stops it. Each thing is cut once.
+    const cut = new Set<number>();
+    for (const along of CHAINSAW.blade) {
+      const at = { x: player.x + dx * along, y: player.y + dy * along };
+      if (this.cutTile(at, CHAINSAW.damage, player, events)) return;
+      const npc = this.npcTouching(at);
+      if (npc && !cut.has(npc.id)) {
+        cut.add(npc.id);
+        this.sawNpc(npc, CHAINSAW.damage, aim, player, player.id, events);
+      }
+      const loose = this.looseBarrels.find((b) => Math.hypot(b.x - at.x, b.y - at.y) <= LOOSE_BARREL.radius + 1);
+      if (loose && !cut.has(loose.id)) {
+        cut.add(loose.id);
+        loose.hp -= CHAINSAW.damage;
+      }
+      const prop = this.propTouching(at);
+      if (!prop) continue;
+      // Props are numbered separately from everything else.
+      if (!cut.has(-prop.id)) this.damageProp(prop, CHAINSAW.damage, at.x, at.y, events);
+      cut.add(-prop.id);
+      if (PROP_TYPES[prop.kind].solid) return;
+    }
+  }
+
+  /** Cuts the wall here, or the sconce on it. Returns whether there was one. */
+  private cutTile({ x, y }: { x: number; y: number }, damage: number, from: { x: number; y: number }, events: SimEvent[]): boolean {
+    const [tx, ty] = [toTile(x), toTile(y)];
+    if (!this.world.isSolid(tx, ty)) return false;
+    const sconce = this.world.propAt(tx, ty);
+    if (sconce && !isBehind(sconce, from)) {
+      this.damageProp(sconce, damage, x, y, events);
+      return true;
+    }
+    events.push({ type: 'bulletHit', x, y, tile: this.world.get(tx, ty) });
+    this.damageTile(tx, ty, damage, events);
+    return true;
+  }
+
+  private sawNpc(npc: Npc, damage: number, angle: number, from: { x: number; y: number }, playerId: number | null, events: SimEvent[]): void {
+    this.damageNpc(npc, damage, from.x, from.y, events);
+    events.push({ type: 'sawed', x: npc.x, y: npc.y, angle, killed: npc.hp <= 0, playerId });
+  }
+
+  /** Cuts through whatever it can, and bounces off the rest. Returns whether it's still there. */
+  private stepThrownSaw(saw: ThrownSaw, events: SimEvent[]): boolean {
+    if (--saw.ticksLeft <= 0) return false;
+    if (isResting(saw)) return true;
+    const { damage } = WEAPONS.chainsaw;
+    /** Whether something is in the way, even after being cut. */
+    const blocked = (x: number, y: number): boolean => {
+      if (this.cutTile({ x, y }, damage, saw, events)) return this.world.isSolid(toTile(x), toTile(y));
+      const prop = this.propTouching({ x, y });
+      if (!prop) return false;
+      const { solid } = PROP_TYPES[prop.kind];
+      if (!solid && saw.hitIds.includes(-prop.id)) return false;
+      saw.hitIds.push(-prop.id);
+      this.damageProp(prop, damage, x, y, events);
+      return solid && prop.hp > 0;
+    };
+    // One axis at a time, to know which way to bounce.
+    if (blocked(saw.x + saw.vx, saw.y)) saw.vx *= -CHAINSAW.bounce;
+    else saw.x += saw.vx;
+    if (blocked(saw.x, saw.y + saw.vy)) saw.vy *= -CHAINSAW.bounce;
+    else saw.y += saw.vy;
+
+    const angle = Math.atan2(saw.vy, saw.vx);
+    for (const target of [...this.npcs, ...this.looseBarrels]) {
+      if (Math.hypot(target.x - saw.x, target.y - saw.y) > CHAINSAW.radius || saw.hitIds.includes(target.id)) continue;
+      saw.hitIds.push(target.id);
+      if (!('sickness' in target)) {
+        target.hp -= damage;
+        continue;
+      }
+      saw.isBloody = true;
+      this.sawNpc(target, damage, angle, { x: saw.x - saw.vx * 4, y: saw.y - saw.vy * 4 }, null, events);
+    }
+
+    saw.vx *= CHAINSAW.friction;
+    saw.vy *= CHAINSAW.friction;
+    if (Math.hypot(saw.vx, saw.vy) < CHAINSAW.restSpeed) saw.vx = saw.vy = 0;
+    return true;
+  }
+
+  /** They come round at the spawn, so long as a friend is still on their feet to carry on the level. */
+  private stepFainted(player: Player): void {
+    player.faintTicks++;
+    if (this.ticksUntilUp(player) > 0 || this.players.every((p) => p.faintTicks > 0)) return;
+    Object.assign(player, this.spawn, fullHealth());
+  }
+
+  /** How long until someone who has fainted is up again, or the level restarts. */
+  ticksUntilUp({ faintTicks }: Player): number {
+    const everyone = this.players.map((player) => player.faintTicks);
+    // If nobody's left standing, wait for the last of them to finish falling over.
+    return FAINT_TICKS - (everyone.includes(0) ? faintTicks : Math.min(...everyone));
+  }
+
+  /** Whether everyone has fainted, and it's time to restart the level. */
+  get isOver(): boolean {
+    return this.players.length > 0 && this.players.every((player) => player.faintTicks >= FAINT_TICKS);
+  }
+
+  private damagePlayer(player: Player, amount: number, events: SimEvent[]): void {
+    if (player.faintTicks > 0) return;
+    player.hp = Math.max(0, player.hp - amount);
+    player.unhurtTicks = 0;
+    if (player.hp === 0) {
+      if (player.seat) this.standUp(player, 0, 0);
+      player.faintTicks = 1;
+      player.sickness = healthy();
+    }
+    events.push({ type: player.hp > 0 ? 'playerHurt' : 'playerFainted', id: player.id, x: player.x, y: player.y });
   }
 
   /** Makes anyone in a cloud ill, and moves along the illness of anyone who has been. */
@@ -273,8 +459,10 @@ export class Simulation {
       this.gasClouds.find((cloud) => Math.hypot(cloud.x - x, cloud.y - y) <= gasRadius(cloud));
 
     for (const player of this.players) {
-      const { vomited } = stepSickness(player.sickness, cloudAt(player) !== undefined, this.rng);
+      if (player.faintTicks > 0) continue;
+      const { vomited, hurt } = stepSickness(player.sickness, cloudAt(player) !== undefined, this.rng);
       if (vomited) events.push({ type: 'vomited', x: player.x, y: player.y, facing: player.aim });
+      if (hurt) this.damagePlayer(player, 1, events);
     }
     for (const npc of this.npcs) {
       const cloud = cloudAt(npc);
@@ -297,7 +485,7 @@ export class Simulation {
       // Fish go straight through glass.
       if (isWindow(this.world.get(tx, ty))) this.damageTile(tx, ty, 99, events);
       const prop = this.propTouching({ x, y });
-      return this.world.isSolid(tx, ty) || (prop !== undefined && PROP_TYPES[prop.kind].solid);
+      return this.world.isSolid(tx, ty) || (prop !== undefined && PROP_TYPES[prop.kind].solid && !isBench(prop.kind));
     };
     // One axis at a time, to know which way to bounce.
     if (blocked(grenade.x + grenade.vx, grenade.y)) grenade.vx *= -GRENADE_BOUNCE;
@@ -382,7 +570,7 @@ export class Simulation {
       bounced = true;
       return true;
     };
-    for (const player of this.players) hits(player);
+    for (const player of this.players) if (player.faintTicks === 0 && hits(player)) this.damagePlayer(player, hitDamage, events);
     for (const npc of this.npcs) if (hits(npc)) this.damageNpc(npc, hitDamage, barrel.x, barrel.y, events);
 
     if (!bounced) return;
@@ -433,29 +621,34 @@ export class Simulation {
 
   /** The nearest thing this player could use, if any is in reach. Someone sitting has to get up first. */
   interactableInReach(player: Player): Interactable | null {
-    if (player.seat) return null;
+    if (player.seat || player.faintTicks > 0) return null;
     let nearest: Interactable | null = null;
-    let nearestDistance = REACH;
+    let nearestScore = Infinity;
     const reachTiles = Math.ceil(REACH / TILE_SIZE);
     const px = toTile(player.x);
     const py = toTile(player.y);
     for (let ty = py - reachTiles; ty <= py + reachTiles; ty++) {
       for (let tx = px - reachTiles; tx <= px + reachTiles; tx++) {
-        const distance = Math.hypot((tx + 0.5) * TILE_SIZE - player.x, (ty + 0.5) * TILE_SIZE - player.y);
-        if (distance > nearestDistance) continue;
+        const dx = (tx + 0.5) * TILE_SIZE - player.x;
+        const dy = (ty + 0.5) * TILE_SIZE - player.y;
+        const distance = Math.hypot(dx, dy);
+        // Between things about as close as each other, choose the one they're aiming at.
+        const towards = distance > 0 ? (dx * Math.cos(player.aim) + dy * Math.sin(player.aim)) / distance : 1;
+        const score = distance - towards * AIM_PREFERENCE;
+        if (distance > REACH || score >= nearestScore) continue;
         const tile = this.world.get(tx, ty);
         const prop = this.world.propAt(tx, ty);
         const seat = this.seatAt(tx, ty);
         if ((isClosedDoor(tile) || isOpenDoor(tile)) && !this.isDoorBlocked(tx, ty)) {
           nearest = { type: 'door', tx, ty };
-        } else if (prop && isSwitchable(prop.kind) && !isBehind(prop, player)) {
+        } else if (prop && isSwitchable(prop.kind)) {
           nearest = { type: 'switch', prop };
         } else if (seat && !this.players.some((p) => p.seat?.propId === seat.id)) {
           nearest = { type: 'seat', prop: seat };
         } else {
           continue;
         }
-        nearestDistance = distance;
+        nearestScore = score;
       }
     }
     return nearest;
@@ -483,18 +676,33 @@ export class Simulation {
     }
   }
 
-  /** The chair or bed here, given either end of the bed. */
+  /** Whatever can be sat or lain in here, given either end of a bed or bath. */
   private seatAt(tx: number, ty: number): Prop | undefined {
     const prop = this.world.propAt(tx, ty);
-    if (prop?.kind === 'bedFoot') return this.world.propAt(tx, ty - 1);
-    return prop?.kind === 'chair' || prop?.kind === 'bed' ? prop : undefined;
+    if (!prop) return undefined;
+    if (isFoot(prop.kind)) return this.world.propAt(tx, ty - 1);
+    return prop.kind === 'chair' || prop.kind === 'toilet' || isBench(prop.kind) || footKind(prop.kind) ? prop : undefined;
   }
 
-  isInBed({ seat }: Player): boolean {
-    return seat !== null && this.chairOf(seat)?.kind === 'bed';
+  /** The other half of the bench they're on, if they're on one. */
+  private besideOnBench({ seat }: Player): Prop | undefined {
+    const bench = seat && this.chairOf(seat);
+    return bench && isBench(bench.kind) ? this.otherHalfOf(bench) : undefined;
   }
 
-  /** The chair or bed someone is in, unless it's been destroyed. */
+  private otherHalfOf(prop: Prop): Prop | undefined {
+    const half = otherHalf(prop);
+    const other = half && this.world.propAt(half.tx, half.ty);
+    return other?.kind === half?.kind ? other : undefined;
+  }
+
+  /** In a bed or bath, where they can't use weapons. */
+  isLyingDown({ seat }: Player): boolean {
+    const kind = seat && this.chairOf(seat)?.kind;
+    return !!kind && footKind(kind) !== undefined;
+  }
+
+  /** The chair, toilet, bench, bed or bath someone is in, unless it's been destroyed. */
   chairOf({ propId, tx, ty }: Seat): Prop | undefined {
     const prop = this.world.propAt(tx, ty);
     return prop?.id === propId ? prop : undefined;
@@ -507,14 +715,27 @@ export class Simulation {
 
   /**
    * Somewhere clear for a player to be on their feet: where they are, or if they're
-   * sitting, beside the chair. Tries the way they're pushing, then where they came from.
+   * sitting or lying, beside whatever they're on. That's the way they're pushing, or as
+   * near to it as there's room for. If they aren't pushing, it's where they came from.
    */
   standingSpot({ x, y, seat }: Player, moveX = 0, moveY = 0): { x: number; y: number } {
     if (!seat) return { x, y };
-    const beside = (dx: number, dy: number) => ({ x: x + dx * STEP_ASIDE, y: y + dy * STEP_ASIDE });
+    const kind = this.chairOf(seat)?.kind ?? 'chair';
+    const { halfWidth, halfHeight } = PROP_TYPES[kind];
+    const aside = halfWidth + BODY_HALF + STEP_CLEAR;
+    const above = -(halfHeight + BODY_HALF + STEP_CLEAR);
+    // Beds and baths are two tiles long, and can be left from beside either one.
+    const ways = footKind(kind)
+      ? [[0, TILE_SIZE - above], [-aside, 0], [aside, 0], [-aside, TILE_SIZE], [aside, TILE_SIZE], [0, above]]
+      : [[0, -above], [0, above], [aside, 0], [-aside, 0], [aside, -above], [-aside, -above], [aside, above], [-aside, above]];
     const from = { x: seat.fromX, y: seat.fromY };
-    const spots = [from, beside(0, 1), beside(0, -1), beside(1, 0), beside(-1, 0)];
-    if (moveX !== 0 || moveY !== 0) spots.unshift(beside(Math.sign(moveX), Math.sign(moveY)));
+    const isPushing = moveX !== 0 || moveY !== 0;
+    if (isPushing) {
+      const along = ([dx, dy]: number[]) => (dx * moveX + dy * moveY) / Math.hypot(dx, dy);
+      ways.sort((a, b) => along(b) - along(a));
+    }
+    const spots = ways.map(([dx, dy]) => ({ x: x + dx, y: y + dy }));
+    if (!isPushing) spots.unshift(from);
     // A door might have closed on where they came from, but then it's still the best guess.
     return spots.find((spot) => this.obstaclesAt(spot.x, spot.y, true).length === 0) ?? from;
   }
@@ -566,7 +787,7 @@ export class Simulation {
       const loose = this.looseBarrels.find((b) => Math.hypot(b.x - bullet.x, b.y - bullet.y) <= LOOSE_BARREL.radius + 1);
       if (explosive) {
         const prop = this.propTouching(bullet);
-        const blocked = prop !== undefined && PROP_TYPES[prop.kind].solid;
+        const blocked = prop !== undefined && prop.id !== bullet.lastPropId && PROP_TYPES[prop.kind].solid;
         if (npc || loose || blocked || this.world.isSolid(toTile(bullet.x), toTile(bullet.y))) {
           this.explode(bullet.x, bullet.y, events);
           return false;
@@ -588,7 +809,7 @@ export class Simulation {
     return false;
   }
 
-  private npcTouching({ x, y }: Bullet): Npc | undefined {
+  private npcTouching({ x, y }: { x: number; y: number }): Npc | undefined {
     const { halfWidth, above, below } = NPC_HITBOX;
     return this.npcs.find((n) => Math.abs(x - n.x) <= halfWidth && y >= n.y - above && y <= n.y + below);
   }
@@ -601,6 +822,10 @@ export class Simulation {
       const distance = Math.hypot(npc.x - x, npc.y - y);
       if (distance <= BLAST.radius) this.damageNpc(npc, damageAt(distance), x, y, events);
       else if (distance <= BLAST.radius * SCARE_RANGE) frighten(npc, x, y);
+    }
+    for (const player of this.players) {
+      const distance = Math.hypot(player.x - x, player.y - y);
+      if (distance <= BLAST.radius) this.damagePlayer(player, damageAt(distance), events);
     }
     for (const barrel of this.looseBarrels) {
       if (Math.hypot(barrel.x - x, barrel.y - y) <= BLAST.radius) barrel.ticksLeft = Math.min(barrel.ticksLeft, BARREL_FUSE_TICKS);
@@ -632,16 +857,16 @@ export class Simulation {
 
   /** `x` and `y` are where the debris should come from, and `fuseTicks` how long a barrel takes to go off. */
   private damageProp(prop: Prop, amount: number, x: number, y: number, events: SimEvent[], fuseTicks = 0): void {
-    if (prop.kind === 'bedFoot') prop = this.world.propAt(prop.tx, prop.ty - 1) ?? prop;
+    if (isFoot(prop.kind)) prop = this.world.propAt(prop.tx, prop.ty - 1) ?? prop;
     const destroyed = this.world.damageProp(prop, amount) === 'destroyed';
     events.push({ type: destroyed ? 'propDestroyed' : 'propDamaged', id: prop.id, kind: prop.kind, x, y });
     if (destroyed && prop.kind === 'outhouse') {
       this.releaseGas((prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.5) * TILE_SIZE, 'outhouse', events);
     }
-    const foot = destroyed && prop.kind === 'bed' ? this.world.propAt(prop.tx, prop.ty + 1) : undefined;
-    if (foot?.kind === 'bedFoot') {
-      this.world.removeProp(foot);
-      events.push({ type: 'propDestroyed', id: foot.id, kind: foot.kind, x: (foot.tx + 0.5) * TILE_SIZE, y: (foot.ty + 0.5) * TILE_SIZE });
+    const half = destroyed ? this.otherHalfOf(prop) : undefined;
+    if (half) {
+      this.world.removeProp(half);
+      events.push({ type: 'propDestroyed', id: half.id, kind: half.kind, x: (half.tx + 0.5) * TILE_SIZE, y: (half.ty + 0.5) * TILE_SIZE });
     }
     if (prop.kind !== 'barrel') return;
     if (destroyed) {

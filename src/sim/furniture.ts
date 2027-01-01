@@ -1,6 +1,7 @@
 import type { Layout } from './layout';
-import { isBesideDoor, PROP_TYPES, wouldBlockPath, type Facing, type PropKind } from './props';
+import { footKind, isBesideDoor, PROP_TYPES, wouldBlockPath, type Facing, type PropKind } from './props';
 import { randomInt, type Rng } from './rng';
+import { layRug } from './rugs';
 import type { Point, Rect } from './structures';
 import { contains, isWindow, Tile, type World } from './world';
 
@@ -18,6 +19,11 @@ const BEDROOM_WARDROBE_CHANCE = 0.65;
 const BED_CHANCE = 0.65; // per house
 const SECOND_BED_CHANCE = 0.35; // given another room for it
 const BED_IN_SIDE_ROOM_CHANCE = 0.8; // if there is one
+const BATHROOM_CHANCE = 0.7; // per house with side rooms
+const TV_CHANCE = 0.45; // per house
+const TV_CHAIR_CHANCE = 0.8;
+const RADIO_CHANCE = 0.35; // per house
+const RUG_CHANCE = 0.65; // per room but the bathroom
 // In floor tiles
 const ROOM_FOR_A_TABLE = 8;
 const ROOM_FOR_TWO_TABLES = 20;
@@ -35,25 +41,53 @@ const SEATS: readonly { dx: number; dy: number; facing: Facing }[] = [
   { dx: 0, dy: 1, facing: 'up' },
 ];
 
-const isTall = (kind?: PropKind) => kind === 'wardrobe' || kind === 'fridge';
+/** Whether this is used from the tile below it, which has to stay clear. */
+const needsFront = (kind?: PropKind) => kind === 'wardrobe' || kind === 'fridge' || kind === 'toilet' || kind === 'tv';
+
+/** What a room gets for certain, if it fits. */
+interface Purpose {
+  isBathroom: boolean; // and nothing else
+  hasFridge: boolean;
+  hasBed: boolean;
+  hasTv: boolean;
+  hasRadio: boolean;
+}
 
 export function furnishHouses(world: World, rng: Rng, layout: Layout): void {
   for (const house of layout.buildings) {
     if (rng() >= FURNISHED_CHANCE) continue;
     const rooms = [undefined, ...world.rooms.filter((room) => contains(house, room.x, room.y))];
-    const kitchen = rng() < FRIDGE_CHANCE ? randomInt(rng, 0, rooms.length - 1) : -1;
+    const bathroom = rooms.length > 1 && rng() < BATHROOM_CHANCE ? rooms[randomInt(rng, 1, rooms.length - 1)] : undefined;
+    // The main room is always first.
+    const others = rooms.filter((room) => !room || room !== bathroom);
+    const pickRoom = (first = 0) => randomInt(rng, first, others.length - 1);
+    const kitchen = rng() < FRIDGE_CHANCE ? pickRoom() : -1;
     const bedrooms = new Set<number>();
     if (rng() < BED_CHANCE) {
-      const inSideRoom = rooms.length > 1 && rng() < BED_IN_SIDE_ROOM_CHANCE;
-      bedrooms.add(inSideRoom ? randomInt(rng, 1, rooms.length - 1) : 0);
-      if (rooms.length > 1 && rng() < SECOND_BED_CHANCE) bedrooms.add(randomInt(rng, 0, rooms.length - 1));
+      const inSideRoom = others.length > 1 && rng() < BED_IN_SIDE_ROOM_CHANCE;
+      bedrooms.add(inSideRoom ? pickRoom(1) : 0);
+      if (others.length > 1 && rng() < SECOND_BED_CHANCE) bedrooms.add(pickRoom());
     }
-    rooms.forEach((room, i) => furnish(world, rng, house, room, i === kitchen, bedrooms.has(i)));
+    const tvRoom = rng() < TV_CHANCE ? pickRoom() : -1;
+    const radioRoom = rng() < RADIO_CHANCE ? pickRoom() : -1;
+    others.forEach((room, i) =>
+      furnish(world, rng, house, room, {
+        isBathroom: false,
+        hasFridge: i === kitchen,
+        hasBed: bedrooms.has(i),
+        hasTv: i === tvRoom,
+        hasRadio: i === radioRoom,
+      }),
+    );
+    if (bathroom) {
+      furnish(world, rng, house, bathroom, { isBathroom: true, hasFridge: false, hasBed: false, hasTv: false, hasRadio: false });
+    }
   }
 }
 
 /** Furnishes one of a house's side rooms, or its main room if none is given. */
-function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, hasFridge: boolean, hasBed: boolean): void {
+function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, purpose: Purpose): void {
+  const { isBathroom, hasFridge, hasBed, hasTv, hasRadio } = purpose;
   const left = house.x + 1;
   const top = house.y + 1;
   const right = house.x + house.width - 2;
@@ -81,7 +115,7 @@ function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, ha
     return false;
   };
 
-  /** Kept clear for getting into beds. */
+  /** Kept clear for getting into beds and baths. */
   const bedsides: Point[] = [];
 
   const fits = (kind: PropKind, tx: number, ty: number): boolean =>
@@ -90,7 +124,7 @@ function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, ha
     !isBesideDoor(world, tx, ty) &&
     !isInEntrance(tx, ty) &&
     !bedsides.some((side) => side.tx === tx && side.ty === ty) &&
-    !isTall(world.propAt(tx, ty - 1)?.kind) && // leave space to stand in front
+    !needsFront(world.propAt(tx, ty - 1)?.kind) && // leave space to stand in front
     world.propAt(tx - 1, ty)?.kind !== 'fridge' && // and for its door to open
     !(PROP_TYPES[kind].solid && wouldBlockPath(world, tx, ty));
 
@@ -137,7 +171,7 @@ function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, ha
   };
 
   /** For tall things, which face down the screen: puts one with its back to a wall and open floor in front. */
-  const addAgainstWall = (kind: PropKind): void => {
+  const addAgainstWall = (kind: PropKind): Point | undefined => {
     const spots = floor.filter(
       ({ tx, ty }) =>
         world.isSolid(tx, ty - 1) &&
@@ -147,21 +181,23 @@ function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, ha
         !(kind === 'fridge' && world.propAt(tx + 1, ty)) && // room for its door
         fits(kind, tx, ty),
     );
-    if (spots.length === 0) return;
-    const { tx, ty } = pick(spots);
-    world.addProp(kind, tx, ty);
+    if (spots.length === 0) return undefined;
+    const spot = pick(spots);
+    world.addProp(kind, spot.tx, spot.ty);
+    return spot;
   };
 
-  /** A bed with its head against a wall, that can be got at from at least one side. */
-  const addBed = (): void => {
-    const spots = floor.filter(({ tx, ty }) => world.isSolid(tx, ty - 1) && !isWindow(world.get(tx, ty - 1)) && fits('bed', tx, ty));
+  /** A bed or bath with its head against a wall, that can be got at from at least one side. */
+  const addLying = (kind: 'bed' | 'bath'): void => {
+    const foot = footKind(kind)!;
+    const spots = floor.filter(({ tx, ty }) => world.isSolid(tx, ty - 1) && !isWindow(world.get(tx, ty - 1)) && fits(kind, tx, ty));
     while (spots.length > 0) {
       const { tx, ty } = spots.splice(randomInt(rng, 0, spots.length - 1), 1)[0];
-      const head = world.addProp('bed', tx, ty);
+      const head = world.addProp(kind, tx, ty);
       const isFree = (x: number, y: number) => world.get(x, y) === Tile.WoodFloor && !world.propAt(x, y);
       const side = [-1, 1].find((dx) => isFree(tx + dx, ty) && isFree(tx + dx, ty + 1));
-      if (side !== undefined && fits('bedFoot', tx, ty + 1)) {
-        world.addProp('bedFoot', tx, ty + 1);
+      if (side !== undefined && fits(foot, tx, ty + 1)) {
+        world.addProp(foot, tx, ty + 1);
         bedsides.push({ tx: tx + side, ty: ty + 1 });
         return;
       }
@@ -169,13 +205,22 @@ function furnish(world: World, rng: Rng, house: Rect, room: Rect | undefined, ha
     }
   };
 
-  if (hasBed) addBed();
+  if (isBathroom) {
+    addLying('bath'); // first, as it's harder to fit
+    addAgainstWall('toilet');
+    return;
+  }
+  if (hasBed) addLying('bed');
   if (hasFridge) addAgainstWall('fridge');
+  const tv = hasTv ? addAgainstWall('tv') : undefined;
+  if (tv && rng() < TV_CHAIR_CHANCE && fits('chair', tv.tx, tv.ty + 2)) world.addProp('chair', tv.tx, tv.ty + 2, { facing: 'up' });
   if (rng() < (hasBed ? BEDROOM_WARDROBE_CHANCE : WARDROBE_CHANCE)) addAgainstWall('wardrobe');
   if (floor.length >= ROOM_FOR_A_TABLE && rng() < TABLE_CHANCE) addTable();
   for (const size of [ROOM_FOR_TWO_TABLES, ROOM_FOR_THREE_TABLES]) {
     if (floor.length >= size && rng() < 0.5) addTable();
   }
+  if (hasRadio) addInCorner('radio');
   if (rng() < FLOOR_LAMP_CHANCE) addInCorner('floorLamp');
   if (rng() < SPARE_CHAIR_CHANCE) addInCorner('chair', 'down');
+  if (rng() < RUG_CHANCE) layRug(world, rng, floor);
 }

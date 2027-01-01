@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { isNight } from '../src/sim/daylight';
 import { generateMap } from '../src/sim/generate';
 import { NPC_MAX_HP } from '../src/sim/npcs';
-import { groundTile, isFurniture, isLamp, PROP_TYPES } from '../src/sim/props';
-import { Simulation, type PlayerInput, type SimEvent } from '../src/sim/simulation';
-import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, WEAPON_ORDER, WEAPONS } from '../src/sim/weapons';
+import { FAINT_TICKS, PLAYER_MAX_HP } from '../src/sim/health';
+import { isBench, otherHalf, facingStep, groundTile, isFurniture, isLamp, PROP_TYPES } from '../src/sim/props';
+import { isResting, Simulation, type PlayerInput, type SimEvent } from '../src/sim/simulation';
+import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, WEAPON_ORDER, WEAPONS } from '../src/sim/weapons';
 import { contains, isClosedDoor, isOutdoors, MAX_HP, Tile, TILE_SIZE, World } from '../src/sim/world';
 import { createRng } from '../src/sim/rng';
 
@@ -109,6 +110,24 @@ describe('buildings', () => {
     expect(small).toBeGreaterThan(large);
   });
 
+  it('all start undamaged, with nothing growing in them', () => {
+    for (const seed of SEEDS) {
+      const { world, layout } = mapFor(seed);
+      expect(world.buildings).toEqual(layout.buildings);
+      for (const { x, y, width, height } of world.buildings) {
+        for (let ty = y; ty < y + height; ty++) {
+          for (let tx = x; tx < x + width; tx++) {
+            const tile = world.get(tx, ty);
+            expect(isOutdoors(tile), `seed ${seed}`).toBe(false);
+            expect(world.getHp(tx, ty), `seed ${seed}`).toBe(MAX_HP[tile]);
+            const prop = world.propAt(tx, ty);
+            if (prop && prop.kind !== 'sconce') expect(isFurniture(prop.kind), `seed ${seed}`).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
   it('have closets only if they are large, each with one door to the main room', () => {
     let divided = 0;
     let undivided = 0;
@@ -158,6 +177,7 @@ describe('layout', () => {
         const clustered = layout.clearings.some(
           (c) => Math.hypot(x + width / 2 - c.tx, y + height / 2 - c.ty) <= c.radius,
         );
+        if (layout.rows.some((row) => row.houses.some((house) => house.x === x && house.y === y))) continue; // see below
         if (clustered) inside++;
         else outside++;
       }
@@ -169,13 +189,48 @@ describe('layout', () => {
   const isBeside = (b: { x: number; y: number; width: number; height: number }, tx: number, ty: number) =>
     tx >= b.x - 1 && tx <= b.x + b.width && ty >= b.y - 1 && ty <= b.y + b.height;
 
+  it('lines some houses up along a sidewalk, with every front door on it', () => {
+    let mapsWithRows = 0;
+    const directions = new Set<string>();
+    for (const { world, layout } of maps) {
+      if (layout.rows.length > 0) mapsWithRows++;
+      for (const { houses, sidewalk } of layout.rows) {
+        expect(houses.length).toBeGreaterThanOrEqual(2);
+        const runsAcross = sidewalk.width > sidewalk.height;
+        directions.add(runsAcross ? 'across' : 'down');
+        for (let ty = sidewalk.y; ty < sidewalk.y + sidewalk.height; ty++) {
+          for (let tx = sidewalk.x; tx < sidewalk.x + sidewalk.width; tx++) expect(world.get(tx, ty)).toBe(Tile.Sidewalk);
+        }
+        for (const { x, y, width, height } of houses) {
+          const touches = runsAcross
+            ? y + height === sidewalk.y || y === sidewalk.y + sidewalk.height
+            : x + width === sidewalk.x || x === sidewalk.x + sidewalk.width;
+          expect(touches).toBe(true);
+          let doors = 0;
+          for (let ty = y; ty < y + height; ty++) {
+            for (let tx = x; tx < x + width; tx++) {
+              if (world.get(tx, ty) !== Tile.Door) continue;
+              doors++;
+              expect([[0, 1], [0, -1], [1, 0], [-1, 0]].some(([dx, dy]) => world.get(tx + dx, ty + dy) === Tile.Sidewalk)).toBe(true);
+            }
+          }
+          expect(doors).toBe(1);
+        }
+      }
+    }
+    expect(mapsWithRows).toBeGreaterThan(maps.length / 2);
+    expect(mapsWithRows).toBeLessThan(maps.length);
+    expect(directions.size).toBe(2);
+  });
+
   it('puts most lamps by buildings, but not all of them', () => {
     let near = 0;
     let far = 0;
     for (const { world, layout } of maps) {
       for (const { kind, tx, ty } of world.props) {
         if (kind !== 'lamp') continue;
-        if (layout.buildings.some((b) => isBeside(b, tx, ty))) near++;
+        const isOnRow = layout.rows.some((row) => row.lamps.some((lamp) => lamp.tx === tx && lamp.ty === ty));
+        if (isOnRow || layout.buildings.some((b) => isBeside(b, tx, ty))) near++;
         else far++;
       }
     }
@@ -203,11 +258,9 @@ describe('layout', () => {
     expect(cans).toBeLessThan(buildings);
   });
 
-  it('includes lakes, some with piers, and ruins', () => {
+  it('includes lakes, some with piers', () => {
     let piers = 0;
-    let ruins = 0;
     for (const { world, layout } of maps) {
-      ruins += layout.ruins.length;
       for (const { x, y, width, height } of layout.lakes) {
         let water = 0;
         for (let ty = y; ty < y + height; ty++) {
@@ -220,7 +273,6 @@ describe('layout', () => {
       }
     }
     expect(piers).toBeGreaterThan(0);
-    expect(ruins).toBeGreaterThan(0);
   });
 });
 
@@ -312,12 +364,14 @@ describe('paths', () => {
       for (const [x, y] of queue) {
         expect(['tree', 'deadTree']).not.toContain(world.propAt(x, y)?.kind);
         for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
-          if (world.get(nx, ny) !== Tile.Path || reached.has(`${nx},${ny}`)) continue;
+          const tile = world.get(nx, ny);
+          if ((tile !== Tile.Path && tile !== Tile.Sidewalk) || reached.has(`${nx},${ny}`)) continue;
           reached.add(`${nx},${ny}`);
           queue.push([nx, ny]);
         }
       }
       for (const { tx, ty } of layout.clearings) expect(reached, `seed ${seed}`).toContain(`${tx},${ty}`);
+      for (const { sidewalk } of layout.rows) expect(reached, `seed ${seed}`).toContain(`${sidewalk.x},${sidewalk.y}`);
       expect(reached.size, `seed ${seed}`).toBeGreaterThan(100);
       expect(reached.size, `seed ${seed}`).toBeLessThan(world.width * world.height * 0.15);
     }
@@ -384,7 +438,9 @@ describe('furniture', () => {
         }
       }
     }
-    expect([...seen].sort()).toEqual(['bed', 'bedFoot', 'chair', 'floorLamp', 'fridge', 'table', 'wardrobe']);
+    expect([...seen].sort()).toEqual([
+      'bath', 'bathFoot', 'bed', 'bedFoot', 'chair', 'floorLamp', 'fridge', 'radio', 'table', 'toilet', 'tv', 'wardrobe',
+    ]);
     expect(furnished).toBeGreaterThan(empty);
     expect(twoTables).toBeGreaterThan(0);
     expect(empty).toBeGreaterThan(0);
@@ -492,6 +548,17 @@ describe('sitting', () => {
     expect(player.x).toBeGreaterThan(centre.x + 11);
   });
 
+  it('can be left on any side, whichever way it was entered', () => {
+    for (const [moveX, moveY] of [[1, 0], [-1, 0], [0, -1], [0, 1]]) {
+      const { player, step, centre } = setUp();
+      step({ interact: true });
+      step();
+      step({ moveX, moveY });
+      expect(player.seat).toBeNull();
+      expect([Math.sign(player.x - centre.x), Math.sign(player.y - centre.y)]).toEqual([moveX, moveY]);
+    }
+  });
+
   it('never leaves them inside a wall', () => {
     const { sim, player, step, tx, ty } = setUp();
     step({ interact: true });
@@ -593,10 +660,10 @@ describe('sconces', () => {
     return { sim, sconce, tx, ty, act };
   }
 
-  it('can be switched and shot out from in front, but not through the wall', () => {
+  it('can be shot out from in front, but not through the wall, and never switched', () => {
     const near = setUp('left');
     near.act({ interact: true });
-    expect(near.sconce.on).toBe(false);
+    expect(near.sconce.on).toBe(true);
     near.act({ fire: true });
     near.act({}, 10);
     expect(near.sim.world.propAt(near.tx, near.ty)).toBeUndefined();
@@ -692,13 +759,41 @@ describe('beds', () => {
       const { sim, player, step, tx, ty } = setUp(atFoot);
       const { x, y } = player;
       step({ interact: true });
-      expect(sim.isInBed(player)).toBe(true);
+      expect(sim.isLyingDown(player)).toBe(true);
       expect(player).toMatchObject({ x: (tx + 1.5) * TILE_SIZE, y: (ty + 0.5) * TILE_SIZE });
       step({ fire: true });
       expect(sim.bullets).toHaveLength(0); // asleep
       step({ interact: true });
       expect(player).toMatchObject({ x, y, seat: null });
     }
+  });
+
+  it('can be got out of on any side, whichever way they were entered', () => {
+    for (const kind of ['bed', 'bath'] as const) {
+      for (const [moveX, moveY] of [[1, 0], [-1, 0], [0, -1], [0, 1]]) {
+        const { sim, player, bed, step, tx, ty } = setUp(false);
+        sim.world.removeProp(bed);
+        sim.world.removeProp(sim.world.propAt(tx + 1, ty + 1)!);
+        sim.world.addProp(kind, tx + 1, ty);
+        sim.world.addProp(`${kind}Foot`, tx + 1, ty + 1);
+        step({ interact: true });
+        step();
+        step({ moveX, moveY });
+        expect(player.seat).toBeNull();
+        // They were entered from the left.
+        const tile = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+        expect(tile).toEqual([tx + 1 + moveX, moveY > 0 ? ty + 2 : ty + moveY]);
+      }
+    }
+  });
+
+  it('are left as near as possible to the way they push, if that way is blocked', () => {
+    const { sim, player, step, tx, ty } = setUp(false);
+    for (let y = -1; y <= 2; y++) sim.world.set(tx + 2, ty + y, Tile.Brick);
+    step({ interact: true });
+    step();
+    step({ moveX: 1, moveY: 1 });
+    expect([Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)]).toEqual([tx + 1, ty + 2]);
   });
 
   it('break as one, whichever end is hit', () => {
@@ -710,6 +805,353 @@ describe('beds', () => {
       expect(events.flatMap((e) => (e.type === 'propDestroyed' ? [e.kind] : [])).sort()).toEqual(['bed', 'bedFoot']);
       expect(player.seat).toBeNull();
     }
+  });
+});
+
+describe('bathrooms', () => {
+  it('have only a toilet and a bath, each with its back to a wall, and are always side rooms', () => {
+    let baths = 0;
+    for (const seed of SEEDS) {
+      const { world } = mapFor(seed);
+      const props = [...world.props];
+      for (const { kind, tx, ty } of props) {
+        if (kind === 'bathFoot') expect(world.propAt(tx, ty - 1)?.kind).toBe('bath');
+        if (kind !== 'bath' && kind !== 'toilet') continue;
+        const room = world.roomAt(tx, ty)!;
+        expect(room, `seed ${seed}`).toBeDefined();
+        const others = props.filter((p) => isFurniture(p.kind) && contains(room, p.tx, p.ty)).map((p) => p.kind);
+        for (const other of others) expect(['bath', 'bathFoot', 'toilet'], `seed ${seed}`).toContain(other);
+        expect(world.isSolid(tx, ty - 1)).toBe(true);
+        if (kind === 'toilet') expect(passable(world, tx, ty + 1), `seed ${seed}`).toBe(true);
+        if (kind !== 'bath') continue;
+        baths++;
+        expect(world.propAt(tx, ty + 1)?.kind).toBe('bathFoot');
+        expect([-1, 1].some((dx) => passable(world, tx + dx, ty + 1)), `seed ${seed}`).toBe(true);
+      }
+    }
+    expect(baths).toBeGreaterThan(SEEDS.length / 2);
+  });
+
+  it('can be used: toilets are for sitting on, and baths for lying in', () => {
+    const sim = new Simulation(1);
+    const player = sim.addPlayer();
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE)];
+    const step = (input: Partial<PlayerInput> = {}) => sim.step(new Map([[player.id, { ...idle, ...input }]]));
+    const toilet = sim.world.addProp('toilet', tx, ty);
+    step({ interact: true });
+    expect(player.seat?.propId).toBe(toilet.id);
+    expect(sim.isLyingDown(player)).toBe(false);
+    step({ interact: true });
+    sim.world.removeProp(toilet);
+    sim.world.addProp('bath', tx, ty);
+    sim.world.addProp('bathFoot', tx, ty + 1);
+    step({ interact: true });
+    expect(sim.isLyingDown(player)).toBe(true);
+    step({ interact: true });
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 80; i++) events.push(...step({ fire: true }));
+    expect(events.flatMap((e) => (e.type === 'propDestroyed' ? [e.kind] : [])).sort()).toEqual(['bath', 'bathFoot']);
+  });
+});
+
+describe('TVs, radios and rugs', () => {
+  it('start switched off, and E switches them', () => {
+    for (const kind of ['tv', 'radio'] as const) {
+      const sim = new Simulation(1);
+      const player = sim.addPlayer();
+      const prop = sim.world.addProp(kind, Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE));
+      expect(prop.on).toBe(false);
+      const events = sim.step(new Map([[player.id, { ...idle, interact: true }]]));
+      expect(events).toEqual([{ type: 'propToggled', id: prop.id }]);
+      expect(prop.on).toBe(true);
+    }
+  });
+
+  it('can be told apart from a chair just as close, by aiming', () => {
+    for (const [aim, type] of [[-Math.PI / 2, 'switch'], [Math.PI / 2, 'seat']] as const) {
+      const sim = new Simulation(1);
+      const player = sim.addPlayer();
+      const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+      sim.world.addProp('tv', tx, ty - 1);
+      sim.world.addProp('chair', tx, ty + 1, { facing: 'up' });
+      player.aim = aim;
+      expect(sim.interactableInReach(player)?.type).toBe(type);
+    }
+  });
+
+  it('has rugs that each lie flat within one room', () => {
+    let rugs = 0;
+    for (const seed of SEEDS) {
+      const { world } = mapFor(seed);
+      for (const { x, y, width, height } of world.rugs) {
+        rugs++;
+        for (let ty = y; ty < y + height; ty++) {
+          for (let tx = x; tx < x + width; tx++) {
+            expect(world.get(tx, ty), `seed ${seed}`).toBe(Tile.WoodFloor);
+            expect(world.roomAt(tx, ty)).toBe(world.roomAt(x, y));
+          }
+        }
+      }
+    }
+    expect(rugs).toBeGreaterThan(SEEDS.length);
+  });
+});
+
+describe('health', () => {
+  /** A player in the open, with nobody and nothing else around. */
+  function setUp() {
+    const sim = new Simulation(1);
+    const player = sim.addPlayer();
+    for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
+    sim.npcs = [];
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+    for (let y = -8; y <= 8; y++) for (let x = -8; x <= 8; x++) sim.world.set(tx + x, ty + y, Tile.Floor);
+    const step = (input: Partial<PlayerInput> = {}, ticks = 1) =>
+      Array.from({ length: ticks }, () => sim.step(new Map([[player.id, { ...idle, ...input }]]))).flat();
+    /** Sets off an explosion this many pixels to their right. */
+    const blast = (distance: number) => {
+      const shot = { id: -1, ownerId: 0, weapon: 'rocketLauncher', vx: 0, vy: 0, life: 1, lastPropId: 0 } as const;
+      sim.bullets.push({ ...shot, x: player.x + distance, y: player.y });
+      return step();
+    };
+    return { sim, player, step, blast, tx, ty };
+  }
+
+  it('is lost to explosions, more so close up', () => {
+    const { player, blast } = setUp();
+    expect(player.hp).toBe(PLAYER_MAX_HP);
+    blast(BLAST.radius + 5);
+    expect(player.hp).toBe(PLAYER_MAX_HP);
+    expect(blast(BLAST.radius - 5)).toContainEqual({ type: 'playerHurt', id: player.id, x: player.x, y: player.y });
+    expect(player.hp).toBe(PLAYER_MAX_HP - BLAST.damage);
+    blast(5);
+    expect(player.hp).toBe(PLAYER_MAX_HP - BLAST.damage - BLAST.coreDamage);
+  });
+
+  it('is lost a little at a time to gas, and comes back after a while out of trouble', () => {
+    const { sim, player, step } = setUp();
+    sim.gasClouds.push({ id: -1, x: player.x, y: player.y, ticksLeft: 120 });
+    step({}, 120);
+    expect(player.hp).toBeLessThan(PLAYER_MAX_HP);
+    expect(player.hp).toBeGreaterThan(PLAYER_MAX_HP / 2);
+    step({}, 2500);
+    expect(player.hp).toBe(PLAYER_MAX_HP);
+  });
+
+  it('running out makes them faint, and ends the level a little later', () => {
+    const { sim, player, step, blast } = setUp();
+    blast(5);
+    const events = blast(5);
+    expect(events.map((e) => e.type)).toContain('playerFainted');
+    const { x, y } = player;
+    // They can't do anything, and nothing more can happen to them.
+    for (let i = 0; i < FAINT_TICKS - 5; i++) step({ moveX: 1, fire: true, interact: true });
+    expect(blast(5).map((e) => e.type)).not.toContain('playerFainted');
+    expect(player).toMatchObject({ x, y, hp: 0 });
+    expect(sim.bullets).toHaveLength(0);
+    expect(sim.isOver).toBe(false);
+    step({}, 5);
+    expect(sim.isOver).toBe(true);
+  });
+
+  it('comes back at the spawn while a friend is still standing', () => {
+    const { sim, player, step, blast } = setUp();
+    const spawn = { x: player.x, y: player.y };
+    step({ moveX: 1 }, 60);
+    const friend = sim.addPlayer({ x: player.x - 6 * TILE_SIZE, y: player.y });
+    blast(5);
+    blast(5);
+    expect(player.faintTicks).toBeGreaterThan(0);
+    step({}, FAINT_TICKS);
+    expect(player).toMatchObject({ ...spawn, hp: PLAYER_MAX_HP, faintTicks: 0 });
+    expect(friend.hp).toBe(PLAYER_MAX_HP);
+    expect(sim.isOver).toBe(false);
+  });
+
+  it('gets them out of their chair on fainting', () => {
+    const { sim, player, step, blast, tx, ty } = setUp();
+    sim.world.addProp('bed', tx + 1, ty);
+    sim.world.addProp('bedFoot', tx + 1, ty + 1);
+    step({ interact: true });
+    expect(player.seat).not.toBeNull();
+    player.hp = 1;
+    blast(30);
+    expect(player.faintTicks).toBeGreaterThan(0);
+    expect(player.seat).toBeNull();
+  });
+});
+
+describe('chainsaw', () => {
+  /** A player holding one in the open, facing right. */
+  function setUp() {
+    const sim = new Simulation(1);
+    const player = sim.addPlayer();
+    player.weapon = 'chainsaw';
+    for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
+    const villager = sim.npcs[0];
+    sim.npcs = [];
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+    for (let y = -3; y <= 3; y++) for (let x = -3; x <= 16; x++) sim.world.set(tx + x, ty + y, Tile.Floor);
+    const step = (fire: boolean, ticks = 1) =>
+      Array.from({ length: ticks }, () => sim.step(new Map([[player.id, { ...idle, fire }]]))).flat();
+    const addVillager = (distance: number) => {
+      sim.npcs = [Object.assign(villager, { x: player.x + distance, y: player.y })];
+      return villager;
+    };
+    return { sim, player, step, addVillager, tx, ty };
+  }
+
+  it('cuts people within reach while fire is held, and only then', () => {
+    const { sim, player, step, addVillager } = setUp();
+    const villager = addVillager(16);
+    step(false, 5);
+    expect(player.sawing).toBe(false);
+    villager.x = player.x + 16;
+    const { hp } = villager;
+    const events = step(true);
+    expect(player.sawing).toBe(true);
+    expect(villager.hp).toBe(hp - CHAINSAW.damage);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'sawed', playerId: player.id, killed: false }));
+    addVillager(60);
+    villager.hp = hp;
+    step(true, 3);
+    expect(villager.hp).toBe(hp);
+    expect(sim.thrownSaws).toHaveLength(0);
+  });
+
+  it('cuts through walls, but not to what is behind them', () => {
+    const { sim, step, addVillager, tx, ty } = setUp();
+    sim.world.set(tx + 1, ty, Tile.WoodWall);
+    const villager = addVillager(20);
+    const { hp } = villager;
+    step(true);
+    expect(villager.hp).toBe(hp);
+    sim.npcs = [];
+    step(true, MAX_HP[Tile.WoodWall] * CHAINSAW.cutTicks);
+    expect(sim.world.isSolid(tx + 1, ty)).toBe(false);
+  });
+
+  it('is thrown by a double tap, but not by two slow ones or letting go after a long cut', () => {
+    const { sim, player, step } = setUp();
+    step(true, 40);
+    step(false, 3);
+    step(true, 2);
+    expect(sim.thrownSaws).toHaveLength(0);
+    step(false, CHAINSAW.doubleTapTicks);
+    step(true, 2);
+    expect(sim.thrownSaws).toHaveLength(0);
+    step(false, 4);
+    step(true);
+    expect(sim.thrownSaws).toHaveLength(1);
+    // Nothing to cut with until there's another.
+    step(true, 5);
+    expect(player.sawing).toBe(false);
+    step(true, WEAPONS.chainsaw.cooldownTicks);
+    expect(player.sawing).toBe(true);
+    expect(sim.thrownSaws).toHaveLength(1);
+  });
+
+  it('flies through people, smashes what it can, then comes to rest and goes', () => {
+    const { sim, step, addVillager, tx, ty } = setUp();
+    const crate = sim.world.addProp('crate', tx + 7, ty);
+    sim.world.set(tx + 9, ty, Tile.Brick);
+    step(true);
+    step(false);
+    addVillager(50);
+    const events = step(true);
+    const [saw] = sim.thrownSaws;
+    events.push(...step(false, 120));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'sawed', killed: true, playerId: null }));
+    expect(saw.isBloody).toBe(true);
+    expect(crate.hp).toBeLessThanOrEqual(0);
+    expect(sim.world.getHp(tx + 9, ty)).toBeLessThan(MAX_HP[Tile.Brick]);
+    expect(isResting(saw)).toBe(true);
+    step(false, WEAPONS.chainsaw.lifeTicks);
+    expect(sim.thrownSaws).toHaveLength(0);
+  });
+});
+
+describe('benches', () => {
+  it('stand whole on grass among trees, with open ground in front, on most maps', () => {
+    let maps = 0;
+    const facings = new Set<string>();
+    for (const seed of SEEDS) {
+      const { world } = mapFor(seed);
+      const props = [...world.props];
+      const halves = props.filter((p) => isBench(p.kind));
+      if (halves.length > 0) maps++;
+      for (const half of halves) {
+        const { kind, tx, ty, facing } = half;
+        facings.add(facing);
+        expect(kind === 'benchTop' || kind === 'benchBottom').toBe(facing === 'left' || facing === 'right');
+        const other = otherHalf(half)!;
+        expect(world.propAt(other.tx, other.ty)).toMatchObject({ kind: other.kind, facing });
+        expect(world.get(tx, ty)).toBe(Tile.Grass);
+        const { dx, dy } = facingStep(facing);
+        expect(passable(world, tx + dx, ty + dy), `seed ${seed}`).toBe(true);
+        expect(props.some((p) => p.kind === 'tree' && Math.hypot(p.tx - tx, p.ty - ty) <= 6)).toBe(true);
+      }
+    }
+    expect(maps).toBeGreaterThan(SEEDS.length * 0.7);
+    expect(facings.size).toBe(4);
+  });
+
+  /** A player in the open, with a bench to their right. */
+  function setUp(sideways = false) {
+    const sim = new Simulation(1);
+    const player = sim.addPlayer();
+    for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
+    sim.npcs = [];
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE) + 1, Math.floor(player.y / TILE_SIZE)];
+    for (let y = -6; y <= 6; y++) for (let x = -7; x <= 7; x++) sim.world.set(tx + x, ty + y, Tile.Floor);
+    const left = sideways
+      ? sim.world.addProp('benchTop', tx, ty, { facing: 'left' })
+      : sim.world.addProp('benchLeft', tx, ty, { facing: 'down' });
+    const right = sideways
+      ? sim.world.addProp('benchBottom', tx, ty + 1, { facing: 'left' })
+      : sim.world.addProp('benchRight', tx + 1, ty, { facing: 'down' });
+    const step = (input: Partial<PlayerInput> = {}) => sim.step(new Map([[player.id, { ...idle, ...input }]]));
+    return { sim, player, left, right, step, tx, ty };
+  }
+
+  it('seat two people side by side', () => {
+    const { sim, player, left, right, step, tx, ty } = setUp();
+    const friend = sim.addPlayer({ x: (tx + 2.5) * TILE_SIZE, y: (ty + 0.5) * TILE_SIZE });
+    step({ interact: true });
+    sim.step(new Map([[friend.id, { ...idle, interact: true }]]));
+    expect([player.seat?.propId, friend.seat?.propId]).toEqual([left.id, right.id]);
+  });
+
+  it('seat two people on one that faces sideways too, who can get up on either side', () => {
+    for (const moveX of [-1, 1]) {
+      const { sim, player, left, right, step, tx, ty } = setUp(true);
+      const friend = sim.addPlayer({ x: (tx + 1.5) * TILE_SIZE, y: (ty + 1.5) * TILE_SIZE });
+      step({ interact: true });
+      sim.step(new Map([[friend.id, { ...idle, interact: true }]]));
+      expect([player.seat?.propId, friend.seat?.propId]).toEqual([left.id, right.id]);
+      step();
+      step({ moveX });
+      expect(player.seat).toBeNull();
+      expect([Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)]).toEqual([tx + moveX, ty]);
+    }
+  });
+
+  it.each([false, true])('break as one, but not from being shot or thrown from (sideways: %s)', (sideways) => {
+    for (let i = 0; i < 24; i++) {
+      for (const weapon of ['gun', 'rocketLauncher', 'fishGrenade'] as const) {
+        const { sim, player, left, right, step } = setUp(sideways);
+        step({ interact: true });
+        player.weapon = weapon;
+        step({ fire: true, aim: (i / 24) * Math.PI * 2 });
+        for (let t = 0; t < 12; t++) step();
+        expect([left.hp, right.hp]).toEqual([3, 3]);
+        const [shot] = weapon === 'fishGrenade' ? sim.grenades : sim.bullets;
+        expect(Math.hypot(shot.x - player.x, shot.y - player.y)).toBeGreaterThan(20);
+      }
+    }
+    const { sim, left, step } = setUp(sideways);
+    for (let t = 0; t < 60 && left.hp > 0; t++) step({ fire: true });
+    expect([...sim.world.props]).toHaveLength(0);
   });
 });
 

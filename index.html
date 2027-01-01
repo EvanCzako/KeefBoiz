@@ -12,6 +12,7 @@
         font: 13px/1.5 ui-monospace, Menlo, monospace;
         color: #e8e0d0; text-shadow: 1px 1px 0 #000;
       }
+      #hearts { display: block; height: 24px; margin: 4px 0; image-rendering: pixelated; }
       #coop { margin-top: 6px; }
       #coop-menu { display: flex; gap: 8px; pointer-events: auto; width: max-content; }
       #coop-menu[hidden] { display: none; }
@@ -29,7 +30,8 @@
   <body>
     <div id="game"></div>
     <div id="hud">
-      <div>WASD / arrows: move &middot; mouse: aim + shoot &middot; Q: switch weapon &middot; E: use door / lamp / chair / bed / fridge &middot; R: new map</div>
+      <div>WASD / arrows: move &middot; mouse: aim + shoot &middot; Q: switch weapon &middot; E: use door / lamp / chair / bed / bath / fridge / TV &middot; R: new map</div>
+      <canvas id="hearts" role="img"></canvas>
       <div>weapon: <span id="weapon"></span></div>
       <div>seed <span id="seed"></span></div>
       <div id="coop">

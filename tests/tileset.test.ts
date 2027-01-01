@@ -15,7 +15,7 @@ it('only uses frames that exist, and varies the look of each material', () => {
       frames.set(tile, (frames.get(tile) ?? new Set()).add(frame));
     }
   }
-  for (const tile of [Tile.Floor, Tile.Dirt, Tile.Stone, Tile.Bedrock, Tile.Brick, Tile.WoodWall, Tile.Grass, Tile.Path]) {
+  for (const tile of [Tile.Floor, Tile.Dirt, Tile.Stone, Tile.Bedrock, Tile.Brick, Tile.WoodWall, Tile.Grass, Tile.Path, Tile.Sidewalk]) {
     expect(frames.get(tile)!.size).toBeGreaterThan(5);
   }
 });
