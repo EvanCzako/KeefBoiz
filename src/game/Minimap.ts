@@ -26,12 +26,21 @@ const TILE_COLORS: Record<Tile, string> = {
   [Tile.InnerDoor]: '#b0c0a8',
   [Tile.InnerDoorOpen]: '#b0c0a8',
   [Tile.Sidewalk]: '#a0a2b0',
+  [Tile.Steel]: '#6fe0e8',
+  [Tile.SteelWindow]: '#c8f6ff',
+  [Tile.SteelDoor]: '#f0c050',
+  [Tile.SteelDoorOpen]: '#f0c050',
 };
 /** The few props that are worth showing. */
 const PROP_COLORS: Partial<Record<PropKind, string>> = {
   tree: '#2f5a34',
   well: '#c8d4e8',
   campfire: '#ff9a48',
+  fenceAcross: '#d8dce8',
+  fenceDown: '#d8dce8',
+  fenceCorner: '#d8dce8',
+  serverRack: '#2c6f86',
+  mainframe: '#2c6f86',
 };
 const OUTLINE = '#0f0b14';
 const PLAYER_COLORS = ['#ff5a50', '#6ee070']; // as their hats

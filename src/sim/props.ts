@@ -1,7 +1,7 @@
 import type { Layout } from './layout';
 import { randomInt, type Rng } from './rng';
 import type { Point, Rect } from './structures';
-import { isClosedDoor, Tile, type World } from './world';
+import { contains, isClosedDoor, Tile, type World } from './world';
 
 export type PropKind =
   | 'trashCan'
@@ -35,6 +35,14 @@ export type PropKind =
   | 'mushroom'
   | 'reeds'
   | 'lilyPad'
+  | 'serverRack' // this and the next four are only at server farms, as are the fences
+  | 'mainframe'
+  | 'computer'
+  | 'coolingUnit'
+  | 'satelliteDish'
+  | 'fenceAcross'
+  | 'fenceDown'
+  | 'fenceCorner'
   | 'tree'
   | 'deadTree';
 
@@ -94,6 +102,15 @@ export const PROP_TYPES: Record<PropKind, PropType> = {
   mushroom: { hp: 1, halfWidth: 5, halfHeight: 4, solid: false },
   reeds: { hp: 1, halfWidth: 5, halfHeight: 5, solid: false },
   lilyPad: { hp: 1, halfWidth: 0, halfHeight: 0, solid: false }, // flat, so shots pass over it
+  serverRack: { hp: 5, halfWidth: 8, halfHeight: 5, solid: true },
+  mainframe: { hp: 7, halfWidth: 8, halfHeight: 5, solid: true },
+  computer: { hp: 2, halfWidth: 7, halfHeight: 5, solid: true },
+  coolingUnit: { hp: 6, halfWidth: 7, halfHeight: 5, solid: true },
+  satelliteDish: { hp: 4, halfWidth: 5, halfHeight: 4, solid: true },
+  // No gaps between one and the next. People can't get through, but shots can.
+  fenceAcross: { hp: 5, halfWidth: 8, halfHeight: 2, solid: true },
+  fenceDown: { hp: 5, halfWidth: 2, halfHeight: 8, solid: true },
+  fenceCorner: { hp: 5, halfWidth: 8, halfHeight: 8, solid: true },
   // Shots only hit it by hitting the wall it's on: see Simulation.bulletHitsTile().
   sconce: { hp: 1, halfWidth: 3, halfHeight: 3, solid: false },
   // Only the trunk
@@ -144,6 +161,15 @@ export function otherHalf({ kind, tx, ty }: Prop): { kind: PropKind; tx: number;
   return undefined;
 }
 
+const FENCES: readonly PropKind[] = ['fenceAcross', 'fenceDown', 'fenceCorner'];
+export const isFence = (kind: PropKind) => FENCES.includes(kind);
+/** Whether shots are stopped by this, not just let through after damaging it. */
+export const stopsShots = (kind: PropKind) => PROP_TYPES[kind].solid && !isFence(kind);
+
+const EQUIPMENT: readonly PropKind[] = ['serverRack', 'mainframe', 'computer'];
+/** Whether this is what fills server farms, and makes them glow. */
+export const isEquipment = (kind: PropKind) => EQUIPMENT.includes(kind);
+
 const FURNITURE: readonly PropKind[] = ['table', 'chair', 'floorLamp', 'wardrobe', 'fridge', 'bed', 'bedFoot', 'bath', 'bathFoot', 'toilet', 'tv', 'radio'];
 /** Whether this belongs inside houses. */
 export const isFurniture = (kind: PropKind) => FURNITURE.includes(kind);
@@ -173,6 +199,7 @@ export function placeProps(world: World, rng: Rng, spawn: Point, layout: Layout)
     const tile = world.get(tx, ty);
     if ((tile !== Tile.Floor && !(kind === 'lamp' && tile === Tile.Sidewalk)) || world.propAt(tx, ty)) return false;
     if (Math.abs(tx - spawn.tx) <= 1 && Math.abs(ty - spawn.ty) <= 1) return false;
+    if (layout.farms.some(({ compound }) => contains(compound, tx, ty))) return false;
     if (isBesideDoor(world, tx, ty)) return false;
     if (PROP_TYPES[kind].solid && wouldBlockPath(world, tx, ty)) return false;
     if (kind === 'lamp') {

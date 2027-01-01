@@ -1,6 +1,7 @@
 import { createRng } from '../sim/rng';
-import { isLamp, type Facing, type Prop, type PropKind } from '../sim/props';
+import { isFence, isLamp, type Facing, type Prop, type PropKind } from '../sim/props';
 import { drawPixels } from './pixels';
+import { COMPUTER_LOOKS, FARM_ART, farmTexture, fenceTexture, RACK_LOOKS } from './farmArt';
 import { deadTreeTexture, drawLeaves, treeTexture } from './treeArt';
 
 const OUTLINE = '#0f0b14';
@@ -73,6 +74,14 @@ export const PROP_DEBRIS_COLORS: Record<PropKind, string> = {
   mushroom: '#7fe0d8',
   reeds: '#7a9a4e',
   lilyPad: '#5fa05a',
+  serverRack: '#4fd8e8',
+  mainframe: '#d8d3bd',
+  computer: '#a9e2fb',
+  coolingUnit: '#c6d2da',
+  satelliteDish: '#eef4f6',
+  fenceAcross: '#a9b4bf',
+  fenceDown: '#a9b4bf',
+  fenceCorner: '#a9b4bf',
   tree: '#8a6542',
   deadTree: '#8c8078',
 };
@@ -98,6 +107,11 @@ export function propTexture({ kind, facing }: Prop, random: number): string {
   if (kind === 'bush') return `bush-${random % BUSH_VARIANTS}`;
   if (kind === 'campfire') return campfireTexture(0);
   if (kind === 'bath' || kind === 'bathFoot' || kind === 'toilet') return kind;
+  if (kind === 'serverRack') return farmTexture(kind, random % RACK_LOOKS);
+  if (kind === 'computer') return farmTexture(kind, random % COMPUTER_LOOKS);
+  if (kind === 'mainframe' || kind === 'coolingUnit') return farmTexture(kind, 0);
+  if (kind === 'satelliteDish') return kind;
+  if (isFence(kind)) return fenceTexture(random);
   if (kind === 'crate' || kind === 'well' || kind === 'barrel') return kind;
   return `trashCan-${random % CAN_COLORS.length}`;
 }
@@ -112,6 +126,7 @@ interface Art {
 const SIDE_BENCH_TOP = 22; // height of the far half of a side-on bench, which the near half carries on from
 
 export const PROP_ART: Art[] = [
+  ...FARM_ART,
   ...[true, false].flatMap((on): Art[] => [
     { key: switchTexture('lamp', on), width: 12, height: 40, paint: (ctx) => drawLamp(ctx, on) },
     { key: switchTexture('floorLamp', on), width: 12, height: 26, paint: (ctx) => drawFloorLamp(ctx, on) },

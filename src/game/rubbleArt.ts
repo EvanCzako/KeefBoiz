@@ -80,6 +80,22 @@ const RUBBLE: Record<PropKind, Rubble[]> = {
   lilyPad: [{}],
   barrel: [{ sticks: [2, ['#7a2620', '#c8463a']], chunks: [5, ['#7a2620', '#c8463a'], ['#3a3038', '#5c5058']], specks: [6, ['#f0b93a', '#f0b93a'], ['#2a2128', '#2a2128']] }],
   sconce: [{ sticks: [2, ...IRON], specks: [7, ['#ffd76a', '#ffd76a'], ['#fffbe0', '#fffbe0']] }],
+  ...(() => {
+    const metal: Shade[] = [['#2f3b48', '#5d7082'], ['#465564', '#8ea6b8']];
+    const leds: Shade[] = [['#63e6b0', '#63e6b0'], ['#4fd8e8', '#4fd8e8'], ['#f0b93a', '#f0b93a']];
+    const wire: Shade[] = [['#5b6673', '#a9b4bf']];
+    const fence: Rubble[] = [{ sticks: [5, ...wire], specks: [6, ...wire] }];
+    return {
+      serverRack: [{ sticks: [3, ['#2c7f92', '#4fd8e8'], ...metal], chunks: [7, ...metal], specks: [9, ...leds] }],
+      mainframe: [{ sticks: [3, ['#3a2f2a', '#6b5648']], chunks: [7, ['#a9a48f', '#d8d3bd'], ...metal], specks: [8, ...leds] }],
+      computer: [{ sticks: [3, ...metal], chunks: [4, ['#a9b4bf', '#dbe5ea'], ...metal], specks: [8, ['#a9e2fb', '#a9e2fb'], ...leds] }],
+      coolingUnit: [{ sticks: [3, ...metal], chunks: [6, ['#93a0aa', '#c6d2da']], specks: [5, ...metal] }],
+      satelliteDish: [{ sticks: [4, ...wire], chunks: [5, ['#b4c0ca', '#eef4f6']], specks: [4, ...wire] }],
+      fenceAcross: fence,
+      fenceDown: fence,
+      fenceCorner: fence,
+    };
+  })(),
   tree: SPECIES.map(({ trunk, leaves: [lit, main, shaded] }) => ({
     sticks: [6, [trunk.main, trunk.light], [trunk.dark, trunk.main]],
     chunks: [5, [main, lit], [shaded, main]],

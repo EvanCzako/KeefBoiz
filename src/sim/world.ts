@@ -22,6 +22,10 @@ export const Tile = {
   InnerDoor: 15, // between rooms of a building, closed
   InnerDoorOpen: 16,
   Sidewalk: 17,
+  Steel: 18, // these four are only in server farms
+  SteelWindow: 19,
+  SteelDoor: 20, // closed
+  SteelDoorOpen: 21,
 } as const;
 export type Tile = (typeof Tile)[keyof typeof Tile];
 
@@ -45,6 +49,10 @@ export const MAX_HP: Record<Tile, number> = {
   [Tile.InnerDoor]: 2,
   [Tile.InnerDoorOpen]: 0,
   [Tile.Sidewalk]: 0,
+  [Tile.Steel]: 40, // the toughest there is: seven direct rocket hits
+  [Tile.SteelWindow]: 8,
+  [Tile.SteelDoor]: 12,
+  [Tile.SteelDoorOpen]: 0,
 };
 
 const NOT_SOLID: ReadonlySet<Tile> = new Set([
@@ -57,6 +65,7 @@ const NOT_SOLID: ReadonlySet<Tile> = new Set([
   Tile.Path,
   Tile.Sidewalk,
   Tile.InnerDoorOpen,
+  Tile.SteelDoorOpen,
 ]);
 const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
   Tile.Brick,
@@ -65,22 +74,27 @@ const BUILDING_PARTS: ReadonlySet<Tile> = new Set([
   Tile.WoodWindow,
   Tile.Door,
   Tile.InnerDoor,
+  Tile.Steel,
+  Tile.SteelWindow,
+  Tile.SteelDoor,
 ]);
 
 /** Whether this is open ground outside a building. */
 export const isOutdoors = (tile: Tile) =>
   tile === Tile.Floor || tile === Tile.Grass || tile === Tile.Path || tile === Tile.Sidewalk;
 
-export const isWindow = (tile: Tile) => tile === Tile.Window || tile === Tile.WoodWindow;
+export const isWindow = (tile: Tile) => tile === Tile.Window || tile === Tile.WoodWindow || tile === Tile.SteelWindow;
 
-export const isClosedDoor = (tile: Tile) => tile === Tile.Door || tile === Tile.InnerDoor;
-export const isOpenDoor = (tile: Tile) => tile === Tile.DoorOpen || tile === Tile.InnerDoorOpen;
+export const isClosedDoor = (tile: Tile) => tile === Tile.Door || tile === Tile.InnerDoor || tile === Tile.SteelDoor;
+export const isOpenDoor = (tile: Tile) => tile === Tile.DoorOpen || tile === Tile.InnerDoorOpen || tile === Tile.SteelDoorOpen;
 
 const OPPOSITE_DOOR = new Map<Tile, Tile>([
   [Tile.Door, Tile.DoorOpen],
   [Tile.DoorOpen, Tile.Door],
   [Tile.InnerDoor, Tile.InnerDoorOpen],
   [Tile.InnerDoorOpen, Tile.InnerDoor],
+  [Tile.SteelDoor, Tile.SteelDoorOpen],
+  [Tile.SteelDoorOpen, Tile.SteelDoor],
 ]);
 
 export const contains = ({ x, y, width, height }: Rect, tx: number, ty: number) =>
@@ -91,6 +105,8 @@ export type DamageResult = 'none' | 'damaged' | 'destroyed';
 export class World {
   /** Every house, walls included. They stay listed however damaged they get. */
   readonly buildings: Rect[] = [];
+  /** The buildings of server farms, which nobody lives in. */
+  readonly serverFarms: Rect[] = [];
   /** Closets and side rooms within buildings. Each includes any outer walls beside it, but not the walls dividing it off. */
   readonly rooms: Rect[] = [];
   /** What rugs cover, in tiles. Purely for show. */
@@ -133,9 +149,13 @@ export class World {
     return !NOT_SOLID.has(this.get(tx, ty));
   }
 
-  /** The house that this is within, if any. */
+  /** The house or server farm that this is within, if any. */
   buildingAt(tx: number, ty: number): Rect | undefined {
-    return this.buildings.find((building) => contains(building, tx, ty));
+    return this.buildings.find((building) => contains(building, tx, ty)) ?? this.serverFarmAt(tx, ty);
+  }
+
+  serverFarmAt(tx: number, ty: number): Rect | undefined {
+    return this.serverFarms.find((farm) => contains(farm, tx, ty));
   }
 
   /** The closet or side room that this is within, if any. */
@@ -143,7 +163,7 @@ export class World {
     return this.rooms.find((room) => contains(room, tx, ty));
   }
 
-  /** Whether this is part of a house, inside or out. */
+  /** Whether this is part of a building, inside or out. */
   isBuilding(tx: number, ty: number): boolean {
     const tile = this.get(tx, ty);
     return BUILDING_PARTS.has(tile) || tile === Tile.WoodFloor || isOpenDoor(tile);

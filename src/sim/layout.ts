@@ -1,4 +1,5 @@
 import { randomInt, type Rng } from './rng';
+import { buildFarm, moveFarm, planFarm, type ServerFarm } from './farms';
 import { buildRow, moveRow, planRow, type Row } from './rows';
 import { buildHouse, digLake, wobblyOval, type Point, type Rect } from './structures';
 import { Tile, type World } from './world';
@@ -16,6 +17,8 @@ export interface Layout {
   lakes: Rect[];
   /** Houses lined up along a sidewalk. They're in `buildings` too. */
   rows: Row[];
+  /** One on every map. Their buildings aren't in `buildings`, which are all houses. */
+  farms: ServerFarm[];
 }
 
 const CLEARINGS = [2, 3] as const;
@@ -29,6 +32,15 @@ const ROW_CHANCE = 0.9;
 const SECOND_ROW_CHANCE = 0.4; // given a first
 const ROW_TRIES = 400;
 const ROW_OPEN_FRACTION = 0.45; // they're big, so they can dig further into the rock
+
+// The server farm. Every map has one, so it digs as far into the rock as it has to.
+const FARM_ATTEMPTS = [
+  { openFraction: 0.45, small: false },
+  { openFraction: 0.3, small: false },
+  { openFraction: 0.3, small: true },
+  { openFraction: 0.05, small: true },
+];
+const FARM_TRIES = 250; // for each of those
 
 // Out in the rest of the cave
 const STRAY_HOUSES = [1, 3] as const;
@@ -65,7 +77,7 @@ export function digClearings(rng: Rng, cave: number[], open: Uint8Array, width: 
 }
 
 export function placeStructures(world: World, rng: Rng, spawn: Point, clearings: Clearing[]): Layout {
-  const layout: Layout = { clearings, buildings: [], lakes: [], rows: [] };
+  const layout: Layout = { clearings, buildings: [], lakes: [], rows: [], farms: [] };
   // Leave the middle of each clearing free for a well or campfire.
   const taken: Rect[] = clearings.map(({ tx, ty }) => ({ x: tx, y: ty, width: 1, height: 1 }));
 
@@ -134,6 +146,21 @@ export function placeStructures(world: World, rng: Rng, spawn: Point, clearings:
     }
   };
 
+  const addFarm = () => {
+    for (const { openFraction, small } of FARM_ATTEMPTS) {
+      for (let tries = 0; tries < FARM_TRIES; tries++) {
+        const plan = planFarm(rng, small);
+        const { width, height } = plan.compound;
+        const farm = moveFarm(plan, randomInt(rng, 2, world.width - width - 2), randomInt(rng, 2, world.height - height - 2));
+        if (!isGoodSite(world, farm.compound, taken, spawn, openFraction)) continue;
+        buildFarm(world, rng, farm);
+        taken.push(farm.compound);
+        layout.farms.push(farm);
+        return;
+      }
+    }
+  };
+
   const repeat = (range: readonly [number, number], add: () => void) => {
     for (let i = randomInt(rng, ...range); i > 0; i--) add();
   };
@@ -143,6 +170,7 @@ export function placeStructures(world: World, rng: Rng, spawn: Point, clearings:
     if (i === 0 || rng() < LAKE_CHANCE) addLake(clearing);
     repeat(HOUSES_PER_CLEARING, () => addHouse(clearing));
   });
+  addFarm();
   if (rng() < ROW_CHANCE) {
     addRow();
     if (rng() < SECOND_ROW_CHANCE) addRow();

@@ -26,6 +26,8 @@ export const WALL_TILES = [
   Tile.WoodWall,
   Tile.WoodWindow,
   Tile.InnerDoor,
+  Tile.Steel,
+  Tile.SteelWindow,
 ] as const;
 type WallTile = (typeof WALL_TILES)[number];
 
@@ -48,13 +50,15 @@ export const PALETTE: Record<PlainTile, Colors> = {
   [Tile.Window]: { top: '#a3483f', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
   [Tile.WoodWall]: { top: '#a68a64', light: '#cfb58c', dark: '#7a6246', face: '#6e5840', faceDark: '#524130' },
   [Tile.WoodWindow]: { top: '#a68a64', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
+  [Tile.Steel]: { top: '#36424f', light: '#8ea6b8', dark: '#232c37', face: '#2a343f', faceDark: '#1b222b' },
+  [Tile.SteelWindow]: { top: '#36424f', light: '#c8f0ff', dark: '#5fa8cc', face: '#7cc4e4', faceDark: '#4a86a8' },
 };
 
 interface DoorDesign {
   colors: Colors;
   frame: string;
   knob: string;
-  front: 'planks' | 'banded' | 'glazed' | 'panels' | 'slats' | 'inset';
+  front: 'planks' | 'banded' | 'glazed' | 'panels' | 'slats' | 'inset' | 'hazard' | 'hatch';
 }
 
 /**
@@ -81,6 +85,12 @@ const DOORS: Record<DoorTile, readonly DoorDesign[]> = {
       knob: '#ffd76a',
       front: 'glazed',
     },
+    {
+      colors: { top: '#7f8c98', light: '#b9c6d0', dark: '#566270', face: '#67737f', faceDark: '#434d58' }, // steel
+      frame: '#1b222b',
+      knob: '#63e6b0',
+      front: 'hazard',
+    },
   ],
   [Tile.InnerDoor]: [
     {
@@ -101,27 +111,36 @@ const DOORS: Record<DoorTile, readonly DoorDesign[]> = {
       knob: '#f6e6b4',
       front: 'inset',
     },
+    {
+      colors: { top: '#8d9aa6', light: '#c6d2da', dark: '#616d7a', face: '#74808c', faceDark: '#4d5863' }, // steel
+      frame: '#2a343f',
+      knob: '#63e6b0',
+      front: 'hatch',
+    },
   ],
 };
-const DOOR_DESIGNS = 3; // of each kind
+const DOOR_DESIGNS = 4; // of each kind
+const FARM_DOORS = 3; // the last one, only for server farms
 
 const isDoorTile = (tile: WallTile): tile is DoorTile => isClosedDoor(tile);
 
 /** Which design the doors of one kind have in the building here. */
 function doorDesign(world: World, tx: number, ty: number, seed: number, inner: boolean): number {
+  if (world.serverFarmAt(tx, ty)) return FARM_DOORS;
   const building = world.buildingAt(tx, ty);
-  return building ? hash(building.x, building.y, seed + (inner ? 3 : 2)) % DOOR_DESIGNS : 0;
+  return building ? hash(building.x, building.y, seed + (inner ? 3 : 2)) % FARM_DOORS : 0;
 }
 
 /** The main colour of a kind of door at a position, for bits that fly off it. */
-export function doorColor(world: World, tx: number, ty: number, seed: number, tile: DoorTile): string {
-  return DOORS[tile][doorDesign(world, tx, ty, seed, tile === Tile.InnerDoor)].colors.light;
+export function doorColor(world: World, tx: number, ty: number, seed: number, tile: Tile): string {
+  return DOORS[tile === Tile.InnerDoor ? tile : Tile.Door][doorDesign(world, tx, ty, seed, tile === Tile.InnerDoor)].colors.light;
 }
 
 /** The colors of the wall that a tile is part of. For windows, that's the wall around the glass. */
 function wallColors(tile: PlainTile): Colors {
   if (tile === Tile.Window) return PALETTE[Tile.Brick];
   if (tile === Tile.WoodWindow) return PALETTE[Tile.WoodWall];
+  if (tile === Tile.SteelWindow) return PALETTE[Tile.Steel];
   return PALETTE[tile];
 }
 
@@ -132,12 +151,14 @@ const STYLES = {
   [Tile.Bedrock]: ['plain', 'crystal'],
   [Tile.Brick]: ['brick', 'brick', 'worn'],
   [Tile.WoodWall]: ['planks', 'planks', 'weathered'],
+  [Tile.Steel]: ['plates', 'plates', 'vents'],
+  [Tile.SteelWindow]: ['window', 'sideWindow'],
   // Picked by which way the wall runs, not at random: see runsNorthSouth().
   [Tile.Window]: ['window', 'sideWindow'],
   [Tile.WoodWindow]: ['window', 'sideWindow'],
   // The same two for each of DOORS in turn
-  [Tile.Door]: ['door', 'sideDoor', 'door', 'sideDoor', 'door', 'sideDoor'],
-  [Tile.InnerDoor]: ['innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor'],
+  [Tile.Door]: ['door', 'sideDoor', 'door', 'sideDoor', 'door', 'sideDoor', 'door', 'sideDoor'],
+  [Tile.InnerDoor]: ['innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor', 'innerDoor', 'sideInnerDoor'],
 } as const satisfies Record<WallTile, readonly string[]>;
 type Style = (typeof STYLES)[WallTile][number];
 
@@ -158,7 +179,13 @@ const INDOOR_FLOORS = [
   drawCarpet,
   drawMosaic,
   drawMarble,
+  // The rest are only for server farms.
+  drawRaisedFloor,
+  drawGrating,
+  drawCircuitFloor,
 ];
+const FARM_FLOORS = 3;
+const HOUSE_FLOORS = INDOOR_FLOORS.length - FARM_FLOORS;
 
 // Frame order: floors, indoor floors, open doors, then for every wall look each
 // damage stage and each combination of open sides.
@@ -198,7 +225,7 @@ const FIRST_BLEND = frameCount;
 frameCount += BLENDING_ROCKS.length * BLEND_VARIANTS * BLEND_SHAPES;
 
 export const TILESET_FRAMES = frameCount;
-const COLUMNS = 64;
+const COLUMNS = 128; // enough that neither side is over 4096 px, the most that some devices can take
 export const TILESET_WIDTH = COLUMNS * S;
 export const TILESET_HEIGHT = Math.ceil(TILESET_FRAMES / COLUMNS) * S;
 
@@ -232,6 +259,8 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
     return FIRST_WATER + ((random % WATER_VARIANTS) * WATER_PHASES + phase) * SIDES + shore;
   }
 
+  // Steel doors are drawn as another design of front door.
+  const art = tile === Tile.SteelDoor ? Tile.Door : (tile as WallTile);
   const isInner = tile === Tile.InnerDoor || tile === Tile.InnerDoorOpen;
   const side = (isInner ? leadsSideways(world, tx, ty) : runsNorthSouth(world, tx, ty)) ? 1 : 0;
   const design = isOpenDoor(tile) || isClosedDoor(tile) ? doorDesign(world, tx, ty, seed, isInner) : 0;
@@ -241,23 +270,23 @@ export function tileFrame(world: World, tx: number, ty: number, seed: number, wa
   }
 
   const directional = isWindow(tile) || isClosedDoor(tile);
-  const style = directional ? design * 2 + side : patch(tx, ty, seed + tile) % STYLES[tile].length;
+  const style = directional ? design * 2 + side : patch(tx, ty, seed + tile) % STYLES[art].length;
   const look = style * DETAILS + (random % DETAILS);
   const health = MAX_HP[tile] === 0 ? 1 : world.getHp(tx, ty) / MAX_HP[tile];
   const stage = health === 1 ? 0 : health > 0.5 ? 1 : 2;
   const open = sidesWhere(tx, ty, (x, y) => !world.isSolid(x, y));
-  return firstFrame[tile] + look * FRAMES_PER_LOOK + stage * SIDES + open;
+  return firstFrame[art] + look * FRAMES_PER_LOOK + stage * SIDES + open;
 }
 
 /** Which of INDOOR_FLOORS is here. Side rooms never have the same as the rest of their building. */
 function indoorFloor(world: World, tx: number, ty: number, seed: number): number {
   const building = world.buildingAt(tx, ty);
   if (!building) return 0;
-  const main = hash(building.x, building.y, seed) % INDOOR_FLOORS.length;
+  const [first, count] = world.serverFarmAt(tx, ty) ? [HOUSE_FLOORS, FARM_FLOORS] : [0, HOUSE_FLOORS];
+  const main = hash(building.x, building.y, seed) % count;
   const room = world.roomAt(tx, ty);
-  if (!room) return main;
-  const others = INDOOR_FLOORS.length - 1;
-  return (main + 1 + (hash(room.x, room.y, seed + 1) % others)) % INDOOR_FLOORS.length;
+  if (!room) return first + main;
+  return first + ((main + 1 + (hash(room.x, room.y, seed + 1) % (count - 1))) % count);
 }
 
 /** Whether the floor here is plain enough for a rug to look right on it. */
@@ -596,6 +625,56 @@ function drawWoodFloor(fill: Fill, variant: number, shadow: boolean): void {
   if (shadow) fill('#2c1e18', 0, 0, S, 3);
 }
 
+/** Pale panels over a gap full of cables. Some have holes for the cold air to come up through. */
+function drawRaisedFloor(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 400);
+  fill('#4b5865', 0, 0, S, S);
+  fill('#5c6b79', 0, 0, S - 1, 1); // lit edges
+  fill('#5c6b79', 0, 0, 1, S - 1);
+  fill('#2b343e', 0, S - 1, S, 1); // the gaps
+  fill('#2b343e', S - 1, 0, 1, S);
+  speckle(fill, rng, '#45515d', 6);
+  for (const [x, y] of [[2, 2], [S - 4, 2], [2, S - 4], [S - 4, S - 4]]) fill('#36414c', x, y); // screws
+  if (variant === 0) {
+    for (let y = 4; y < 12; y += 2) for (let x = 4; x < 12; x += 2) fill('#1f6f80', x, y);
+  }
+  if (shadow) fill('#2a323b', 0, 0, S, 3);
+}
+
+/** Dark metal grating with something faintly lit beneath. */
+function drawGrating(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 410);
+  fill('#161d25', 0, 0, S, S);
+  for (let i = 0; i < 3; i++) fill('#1c4650', int(rng, 10), 1 + int(rng, 4) * 4, 4 + int(rng, 5), 2); // cables below
+  for (let i = 0; i < S; i += 4) {
+    fill('#33404c', 0, i + 3, S, 1);
+    fill('#3d4b58', i + 3, 0, 1, S);
+  }
+  fill('#52626f', S - 1, 0, 1, S); // where one sheet meets the next
+  fill('#52626f', 0, S - 1, S, 1);
+  if (shadow) fill('#0f141a', 0, 0, S, 3);
+}
+
+/** Smooth, dark blue, with glowing lines like a circuit board's. */
+function drawCircuitFloor(fill: Fill, variant: number, shadow: boolean): void {
+  const rng = createRng(variant + 420);
+  fill('#1f2b3d', 0, 0, S, S);
+  speckle(fill, rng, '#243247', 7);
+  const [line, pad] = ['#2b6a80', '#4fb0c2'];
+  // They all cross the edges at the same place, so that they join up.
+  fill(line, 0, 8, S, 1);
+  if (variant % 2 === 0) fill(line, 8, 0, 1, S);
+  if (variant === 1) {
+    fill(line, 11, 4, 1, 4);
+    fill(pad, 10, 3, 2, 2);
+  } else if (variant === 2) fill(pad, 7, 7, 3, 3);
+  else if (variant === 3) {
+    fill(line, 4, 9, 1, 4);
+    fill(pad, 4, 12, 2, 2);
+  }
+  if (shadow) fill('#131b27', 0, 0, S, 3);
+}
+
 /** Uneven slabs of grey stone. */
 function drawFlagstones(fill: Fill, variant: number, shadow: boolean): void {
   const rng = createRng(variant + 60);
@@ -834,6 +913,13 @@ function drawDoorFront(fill: Fill, { colors, knob, front }: DoorDesign, y: numbe
     case 'inset': // one wide panel
       panel(3, 7);
       break;
+    case 'hazard': // warning stripes
+      for (let x = 2; x < 11; x++) for (let i = 0; i < height - 2; i++) fill((x + i) % 4 < 2 ? '#e0b030' : '#2a2a30', x, y + 1 + i);
+      break;
+    case 'hatch':
+      panel(3, 7);
+      fill('#4fd8e8', 4, y + 1, 5, 1);
+      break;
   }
   fill(knob, 12, y + 2, 2, 2);
 }
@@ -1036,6 +1122,26 @@ function drawStyle(fill: Fill, style: Style, colors: Colors, wall: Colors, rng: 
         fill('#5a4733', x + 1, y + 1);
       }
       break;
+    case 'plates': // big riveted sheets, with a seam down the middle of some
+      fill(colors.dark, 0, S - 1, S, 1);
+      fill(colors.dark, S - 1, 0, 1, S);
+      fill('#41505f', 0, 0, S - 1, 1);
+      fill('#41505f', 0, 0, 1, S - 1);
+      for (const [x, y] of [[2, 2], [S - 4, 2], [2, S - 4], [S - 4, S - 4]]) {
+        fill('#6b8093', x, y);
+        fill(colors.dark, x + 1, y + 1);
+      }
+      if (rng() < 0.4) fill(colors.dark, 7, 0, 1, S);
+      for (let i = 0; i < 2; i++) fill('#3d4a58', 3 + int(rng, 7), 4 + int(rng, 7), 2 + int(rng, 4), 1); // scuffs
+      break;
+    case 'vents':
+      fill(colors.dark, 0, S - 1, S, 1);
+      fill(colors.dark, S - 1, 0, 1, S);
+      for (let y = 3; y < 12; y += 2) {
+        fill('#171d25', 3, y, 9, 1);
+        fill('#4d5e6e', 3, y + 1, 9, 1);
+      }
+      break;
     case 'window': // a thin frame where the glass meets the wall at either end
       drawGlass(fill, rng, 1, 0, S - 2, height);
       fill(wall.dark, 0, 0, 1, height);
@@ -1103,6 +1209,11 @@ function drawFace(fill: Fill, tile: PlainTile, style: Style, colors: Colors, rng
     fill(colors.faceDark, 0, y + 2, S, 1);
     fill(colors.faceDark, 0, y + 5, S, 1);
     fill(colors.faceDark, 2 + int(rng, 12), y + 3, 1, 2);
+  } else if (tile === Tile.Steel) {
+    fill('#3fb8c8', 0, y + 1, S, 1); // a strip of light all the way round
+    fill('#246874', 0, y + 2, S, 1);
+    fill(colors.faceDark, 0, y + 4, S, 1);
+    fill(colors.faceDark, S - 1, y + 3, 1, 3);
   } else {
     fill(colors.faceDark, 0, S - 2, S, 2);
     for (let i = 0; i < 4; i++) fill(colors.faceDark, int(rng, S), y + 1, 1 + int(rng, 2), 2 + int(rng, 3));

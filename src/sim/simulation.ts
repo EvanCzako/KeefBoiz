@@ -15,7 +15,7 @@ import {
 import { canSee, distanceBetween, tileOf, type Spot } from './navigate';
 import { FAINT_TICKS, fullHealth, recover, type Health } from './health';
 import { createRng, type Rng } from './rng';
-import { footKind, isBench, isFoot, otherHalf, facingStep, isSwitchable, PROP_TYPES, type Prop, type PropKind } from './props';
+import { footKind, isBench, isFoot, otherHalf, facingStep, isSwitchable, PROP_TYPES, stopsShots, type Prop, type PropKind } from './props';
 import { healthy, stepSickness, type Sickness } from './sickness';
 import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, FISTS, GAS, LOOSE_BARREL, PIERCE_CHANCE, WEAPON_ORDER, WEAPONS, type WeaponKind } from './weapons';
 import { isClosedDoor, isOpenDoor, isWindow, Tile, TILE_SIZE, type World } from './world';
@@ -556,8 +556,8 @@ export class Simulation {
     const blocked = (x: number, y: number) => {
       const tx = toTile(x);
       const ty = toTile(y);
-      // Fish go straight through glass.
-      if (isWindow(this.world.get(tx, ty))) this.damageTile(tx, ty, 99, events);
+      // Fish go straight through glass, unless it's reinforced.
+      if (isWindow(this.world.get(tx, ty)) && this.world.get(tx, ty) !== Tile.SteelWindow) this.damageTile(tx, ty, 99, events);
       const prop = this.propTouching({ x, y });
       return this.world.isSolid(tx, ty) || (prop !== undefined && PROP_TYPES[prop.kind].solid && !isBench(prop.kind));
     };
@@ -1076,7 +1076,7 @@ export class Simulation {
     if (!prop || prop.id === bullet.lastPropId) return false;
     bullet.lastPropId = prop.id;
     this.damageProp(prop, WEAPONS[bullet.weapon].damage, bullet.x, bullet.y, events);
-    return PROP_TYPES[prop.kind].solid;
+    return stopsShots(prop.kind);
   }
 
   private propTouching({ x, y }: { x: number; y: number }): Prop | undefined {

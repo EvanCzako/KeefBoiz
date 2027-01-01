@@ -1,4 +1,5 @@
 import { isNight } from './daylight';
+import { equipFarm } from './farms';
 import { furnishHouses } from './furniture';
 import { wearPaths } from './paths';
 import { growPlants } from './plants';
@@ -59,6 +60,7 @@ export function generateMap(seed: number, width = 96, height = 96): GeneratedMap
   const layout = placeStructures(world, rng, spawn, clearings);
   placeProps(world, rng, spawn, layout);
   furnishHouses(world, rng, layout);
+  for (const farm of layout.farms) equipFarm(world, rng, farm);
   wearPaths(world, rng, spawn, layout);
   growPlants(world, rng, spawn, layout);
   hangSconces(world, rng, layout);

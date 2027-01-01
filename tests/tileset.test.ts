@@ -115,7 +115,7 @@ it('gives each kind of door several designs, shared by all the inner doors of a 
       world.set(site + 6, 7, tile);
       const frame = tileFrame(world, site + 3, 5, 1);
       expect(tileFrame(world, site + 6, 7, 1)).toBe(frame);
-      designs[tile].add(frame % 24); // there are 24 pictures of open doors for each kind of floor
+      designs[tile].add(frame % 32); // there are 32 pictures of open doors for each kind of floor
     }
   }
   expect(designs[Tile.DoorOpen].size).toBe(3);

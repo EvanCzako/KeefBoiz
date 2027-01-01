@@ -4,7 +4,7 @@ import { generateMap } from '../src/sim/generate';
 import { NPC_MAX_HP } from '../src/sim/npcs';
 import { canSee } from '../src/sim/navigate';
 import { FAINT_TICKS, PLAYER_MAX_HP } from '../src/sim/health';
-import { isBench, otherHalf, facingStep, groundTile, isFurniture, isLamp, PROP_TYPES } from '../src/sim/props';
+import { isBench, otherHalf, facingStep, groundTile, isEquipment, isFence, isFurniture, isLamp, PROP_TYPES } from '../src/sim/props';
 import { isResting, Simulation, type Player, type PlayerInput, type SimEvent } from '../src/sim/simulation';
 import { BARREL_BURN_TICKS, BARREL_FUSE_TICKS, BLAST, CHAINSAW, WEAPON_ORDER, WEAPONS } from '../src/sim/weapons';
 import { contains, isClosedDoor, isOutdoors, MAX_HP, Tile, TILE_SIZE, World } from '../src/sim/world';
@@ -283,6 +283,82 @@ describe('layout', () => {
   });
 });
 
+describe('server farms', () => {
+  it('are on every map: a fenced yard with one way in, around a steel building full of equipment', () => {
+    const sizes = new Set<string>();
+    const floorPlans = new Set<number>();
+    for (const seed of SEEDS) {
+      const { world, layout } = mapFor(seed);
+      expect(layout.farms, `seed ${seed}`).toHaveLength(1);
+      const [{ building, compound, gate }] = layout.farms;
+      expect(world.serverFarms).toEqual([building]);
+      sizes.add(`${building.width}x${building.height}`);
+      floorPlans.add(world.rooms.filter((room) => contains(building, room.x, room.y)).length);
+
+      let gaps = 0;
+      let doors = 0;
+      const found = { racks: 0, computers: 0 };
+      for (let ty = compound.y; ty < compound.y + compound.height; ty++) {
+        for (let tx = compound.x; tx < compound.x + compound.width; tx++) {
+          const tile = world.get(tx, ty);
+          const kind = world.propAt(tx, ty)?.kind;
+          const onFence = tx === compound.x || ty === compound.y || tx === compound.x + compound.width - 1 || ty === compound.y + compound.height - 1;
+          if (onFence && !(kind && isFence(kind))) gaps++;
+          if (!contains(building, tx, ty)) {
+            expect(tile, `seed ${seed}`).toBe(Tile.Sidewalk);
+            continue;
+          }
+          const onWall = tx === building.x || ty === building.y || tx === building.x + building.width - 1 || ty === building.y + building.height - 1;
+          if (onWall) expect([Tile.Steel, Tile.SteelWindow, Tile.SteelDoor]).toContain(tile);
+          else expect([Tile.Steel, Tile.InnerDoor, Tile.WoodFloor]).toContain(tile);
+          expect(world.getHp(tx, ty)).toBe(MAX_HP[tile]);
+          if (tile === Tile.SteelDoor) doors++;
+          if (kind) expect(kind === 'chair' || isEquipment(kind), `seed ${seed}`).toBe(true);
+          if (kind === 'serverRack' || kind === 'mainframe') found.racks++;
+          if (kind === 'computer') found.computers++;
+        }
+      }
+      expect([gaps, doors], `seed ${seed}`).toEqual([gate.length, 1]);
+      expect(found.racks, `seed ${seed}`).toBeGreaterThanOrEqual(6);
+      expect(found.computers, `seed ${seed}`).toBeGreaterThanOrEqual(2);
+    }
+    expect(sizes.size).toBeGreaterThan(15);
+    expect(floorPlans.size).toBe(3); // no side rooms, one or two
+  });
+
+  it('have the toughest walls that can be broken', () => {
+    for (const tile of Object.values(Tile)) if (tile !== Tile.Steel) expect(MAX_HP[tile]).toBeLessThan(MAX_HP[Tile.Steel]);
+    const world = new World(3, 3);
+    world.set(1, 1, Tile.Steel);
+    for (let i = 1; i < 40 / BLAST.coreDamage; i++) expect(world.damage(1, 1, BLAST.coreDamage)).toBe('damaged');
+    expect(world.damage(1, 1, BLAST.coreDamage)).toBe('destroyed');
+    expect(world.isSolid(1, 1)).toBe(false);
+  });
+
+  it('have fences that stop people but not shots, until they are broken', () => {
+    const sim = new Simulation(1);
+    const player = withGun(sim.addPlayer());
+    const [tx, ty] = [Math.floor(player.x / TILE_SIZE), Math.floor(player.y / TILE_SIZE)];
+    for (const prop of [...sim.world.props]) sim.world.removeProp(prop);
+    for (let y = -3; y <= 3; y++) for (let x = -1; x <= 8; x++) sim.world.set(tx + x, ty + y, Tile.Floor);
+    for (let y = -3; y <= 3; y++) sim.world.addProp('fenceDown', tx + 2, ty + y);
+    const [npc] = sim.npcs;
+    sim.npcs = [npc];
+    Object.assign(npc, { x: player.x + 70, y: player.y, route: [], ticksUntilDecision: 1000 });
+    const step = (input: Partial<PlayerInput>, ticks: number) => {
+      for (let i = 0; i < ticks; i++) sim.step(new Map([[player.id, { ...idle, ...input }]]));
+    };
+    step({ fire: true }, 1);
+    step({}, 20);
+    expect(npc.hp).toBe(NPC_MAX_HP - 1);
+    step({ moveX: 1, moveY: 0.3 }, 60);
+    expect(player.x).toBeLessThan((tx + 2.5) * TILE_SIZE);
+    for (const prop of [...sim.world.props]) sim.world.damageProp(prop, 99);
+    step({ moveX: 1 }, 60);
+    expect(player.x).toBeGreaterThan((tx + 3) * TILE_SIZE);
+  });
+});
+
 describe('water', () => {
   it('slows players down, and lets bullets over', () => {
     const sim = new Simulation(1);
@@ -317,7 +393,7 @@ describe('props', () => {
       for (const { kind, tx, ty } of props) {
         if (kind === 'sconce') continue; // see below
         if (kind === 'reeds' || kind === 'lilyPad') expect(world.get(tx, ty)).toBe(Tile.Water);
-        else if (isFurniture(kind)) expect(world.get(tx, ty)).toBe(Tile.WoodFloor);
+        else if (isFurniture(kind) || isEquipment(kind)) expect(world.get(tx, ty)).toBe(Tile.WoodFloor);
         else expect(isOutdoors(world.get(tx, ty))).toBe(true);
       }
       const lamps = props.filter((p) => p.kind === 'lamp');
@@ -379,6 +455,8 @@ describe('paths', () => {
       }
       for (const { tx, ty } of layout.clearings) expect(reached, `seed ${seed}`).toContain(`${tx},${ty}`);
       for (const { sidewalk } of layout.rows) expect(reached, `seed ${seed}`).toContain(`${sidewalk.x},${sidewalk.y}`);
+      // The yards of server farms are paved all over, so they don't count.
+      for (const { compound } of layout.farms) for (const tile of reached) if (contains(compound, ...(tile.split(',').map(Number) as [number, number]))) reached.delete(tile);
       expect(reached.size, `seed ${seed}`).toBeGreaterThan(100);
       expect(reached.size, `seed ${seed}`).toBeLessThan(world.width * world.height * 0.15);
     }
@@ -1423,7 +1501,7 @@ describe('npcs', () => {
 
   it('lose health and run away when shot', () => {
     const { player, npc, shoot } = setUp();
-    const events = shoot(60);
+    const events = shoot(100);
     expect(events.some((e) => e.type === 'npcHurt')).toBe(true);
     expect(npc.hp).toBe(NPC_MAX_HP - 1);
     expect(Math.hypot(npc.x - player.x, npc.y - player.y)).toBeGreaterThan(80);

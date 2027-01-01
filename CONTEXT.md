@@ -37,6 +37,7 @@ npm run build   # type check, then build to dist/
 | `layout.ts` | Where clearings, houses and lakes go |
 | `structures.ts` | How a house or lake is built from tiles |
 | `rows.ts` | Rows of houses lined up along a sidewalk |
+| `farms.ts` | Server farms: the compound's shape, fence, equipment and yard |
 | `rooms.ts` | Floor plans: closets and side rooms in bigger buildings |
 | `props.ts` | Prop types (hit points, hitboxes) and where they are placed |
 | `furniture.ts` | Everything inside houses, and which rooms are bathrooms, bedrooms and so on |
@@ -64,6 +65,7 @@ npm run build   # type check, then build to dist/
 | `shadows.ts` | Shadows of props and characters: slanted outlines by day, patches at night |
 | `Ambience.ts` | Fireflies, dust, falling leaves, embers, smoke, glints on water, bits of grass underfoot |
 | `roomLight.ts` | Light from floor lamps, open fridges, TVs and sconces, stopped by walls but not by windows, open doors or holes |
+| `FarmLights.ts` | The glow inside server farms |
 | `Darkness.ts` | At night, dims the scene, except around lamps, fires, explosions, players, muzzle flashes and shots in flight. `AMBIENT` sets how dark |
 | `CharacterView.ts` | Shared character animation: facing, walk, idle, vomiting, green tint |
 | `PlayerView.ts`, `NpcView.ts` | Add the held weapon, muzzle flash, wading, sitting and sleeping; and the health bar, hurt flash and death |
@@ -72,6 +74,7 @@ npm run build   # type check, then build to dist/
 | `ThrownSawView.ts` | A thrown chainsaw |
 | `tileset.ts` | Tile art, and choosing a tile's frame from its neighbours |
 | `characterArt.ts`, `propArt.ts`, `weaponArt.ts` | The other art, much of it as rows of characters |
+| `farmArt.ts` | Server farm equipment, yard and fence |
 | `treeArt.ts` | Tree species, and drawing clumps of leaves |
 | `rugArt.ts` | Rug patterns, at any size |
 | `hearts.ts` | The player's health, drawn on a small canvas in `index.html` |
@@ -100,11 +103,15 @@ How co-op works:
 
 ## How the game works now
 
-- **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, paths, then grass and plants, sconces, barrels, and last outhouses and wild things. Most houses cluster in the clearings, around a well or campfire.
-- **Tiles:** dirt, stone, wood and brick take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over. Some lakes have a pier, which is ordinary dry ground.
+- **Map:** 96x96 tiles of 16px. Caves are generated first, then clearings are dug, then structures, props, furniture, server farm equipment, paths, then grass and plants, sconces, barrels, and last outhouses and wild things. Most houses cluster in the clearings, around a well or campfire.
+- **Tiles:** dirt, stone, wood, brick and steel take several hits, windows take one, and bedrock can't be broken. Doors can be opened or shot down. Players wade through water at under half speed (`WADING_SPEED`), and can still shoot. Villagers stay out of it, and bullets fly over. Some lakes have a pier, which is ordinary dry ground.
 - **Houses:** about half are wood and half brick, and each is all one material. Wooden walls break in 4 shots or one direct rocket. Brick takes 10 shots or two rockets. Each material has its own window tile, so that window frames keep matching when the walls around them are gone; use `isWindow` to check for either.
 - **Large buildings and rooms:** about a third of houses have a side of 9 to 13 tiles, and most of those have one or two side rooms (`planRooms`). Each opens onto the main room, where the front door always is. `world.rooms` lists them: a room includes the outer walls beside it, but not its dividing walls, so that broken walls show the right floor. Inner doors are their own tiles (`Tile.InnerDoor`, `Tile.InnerDoorOpen`), slim and pale where front doors are sturdy and strongly coloured. Each kind has three designs (`DOORS` in `tileset.ts`), picked by hash per building; use `isClosedDoor` and `isOpenDoor` to check for either kind.
 - **Rows:** about nine maps in ten have one or two straight sidewalks, across or down the map, with two to four houses on one side or two or three on each, their fronts in line and every front door opening onto it. They're placed after the clearings and before the stray houses, so the villages don't change. `layout.rows` lists them, and their houses are in `layout.buildings` too. `Tile.Sidewalk` counts as outdoors; only the row's own street lamps are placed on it, and worn paths join up with it.
+- **Server farms:** exactly one on every map, placed after the villages and before the rows, digging into rock if it has to (`FARM_ATTEMPTS`). `layout.farms` has each one's building, compound and gate. The building is made by `buildHouse` from `STEEL`, so it has side rooms like a house, but it's listed in `world.serverFarms` instead of `world.buildings`, which keeps villagers, furniture, sconces and so on out. `buildingAt` covers both. `Tile.Steel` is the toughest breakable tile (40, against brick's 10), and `SteelWindow` and `SteelDoor` are tougher than ordinary ones; fish don't go through the glass. Their floors and doors are the last entries of `INDOOR_FLOORS` and `DOORS`, which houses never get.
+  - *Equipment* (`isEquipment`): rows of racks and mainframes with aisles between, and desks with computers in a side room if there is one. Their pictures change slowly. There are at least 10 racks and 3 computers wherever they fit.
+  - *Fence:* props, three kinds only because their hitboxes differ. It stops people and rockets, but `stopsShots` lets bullets through. The gate is always an open gap. The yard is `Tile.Sidewalk`, which keeps plants, barrels and other props off it.
+  - *Glow:* `FarmLights` has a few lights per room, in one of four colours per farm, not one per rack. Each fades as the equipment near it is destroyed. It pulses very slightly and slowly, to avoid flashing.
 - **Day and night:** half of all seeds are each (`isNight`). Night has `Darkness`. Day has a brighter copy of the ground tiles (`paintDayTileset`), slanted shadows, and lamps that start switched off. New ground art should be drawn in night colours; the day version is worked out from it.
 - **Lighting:** at night, `Darkness` fills a small texture with `AMBIENT`, adds a `Glow` for each light, and multiplies it over the scene. To make something light its surroundings, yield a glow for it in `GameScene.glows()`. Whatever should stay bright itself goes above `DEPTH.darkness`. Only floor lamps, fridges, TVs and sconces (`room` in `LIGHTS`) are stopped by walls: `roomLight.ts` works out each one's light once, and again when a door or wall nearby changes (`relightRooms`). House walls are lit a whole tile at a time, but light fades out over `ROCK_DEPTH` into rock, so that its edge isn't a staircase. Street lamps, fires and players shine through walls.
 - **Particles:** `Ambience` only makes them in or near the view, up to `MAX_MOTES`. They and all lighting are cosmetic, so they aren't sent in co-op.

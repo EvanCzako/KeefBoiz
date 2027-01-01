@@ -63,6 +63,7 @@ export function wearPaths(world: World, rng: Rng, spawn: Point, layout: Layout):
     const spot = [0, 1, -1, width, -width].map((step) => indexOf(middle) + step).find((i) => isPath(i) && isReachable(i));
     if (spot !== undefined) stops.push(pointAt(spot));
   }
+  for (const { gate } of layout.farms) if (isReachable(indexOf(gate[0]))) stops.push(gate[0]);
   const openSpots = [...clearance.keys()].filter((i) => clearance[i] >= WAYPOINT_CLEARANCE && isReachable(i)).map(pointAt);
   for (let n = 0; n < MAX_WAYPOINTS; n++) {
     // Whichever open spot is farthest from everywhere the paths go already.

@@ -19,8 +19,15 @@ export interface Point {
 }
 
 /** What a building's walls are made of, and the windows that go with them. */
-const BRICK = { wall: Tile.Brick, window: Tile.Window };
-const WOOD = { wall: Tile.WoodWall, window: Tile.WoodWindow };
+interface Material {
+  wall: Tile;
+  window: Tile;
+  door: Tile;
+}
+const BRICK: Material = { wall: Tile.Brick, window: Tile.Window, door: Tile.Door };
+const WOOD: Material = { wall: Tile.WoodWall, window: Tile.WoodWindow, door: Tile.Door };
+/** For server farms only. */
+export const STEEL: Material = { wall: Tile.Steel, window: Tile.SteelWindow, door: Tile.SteelDoor };
 const WOOD_CHANCE = 0.5;
 const pickMaterial = (rng: Rng) => (rng() < WOOD_CHANCE ? WOOD : BRICK);
 
@@ -72,18 +79,20 @@ function findOpenings({ x, y, width, height }: Rect, { isDivider, isMain }: Floo
   return openings;
 }
 
-interface DoorPlace {
+interface HouseOptions {
   /** Somewhere the front door should tend to face, such as the middle of a village. */
   facing?: Point;
   /** Which parts of the outer wall it has to be in. */
   isFront?: (spot: Point) => boolean;
+  /** Brick or wood, if it isn't given. */
+  material?: Material;
 }
 
 const PLANS_TRIED = 12; // for one whose main room reaches the front
 
-export function buildHouse(world: World, rng: Rng, site: Rect, { facing, isFront = () => true }: DoorPlace = {}): void {
-  world.buildings.push(site);
-  const { wall, window } = pickMaterial(rng);
+export function buildHouse(world: World, rng: Rng, site: Rect, { facing, isFront = () => true, material }: HouseOptions = {}): void {
+  (material === STEEL ? world.serverFarms : world.buildings).push(site);
+  const { wall, window, door: frontDoor } = material ?? pickMaterial(rng);
   const frontSpots = (plan: FloorPlan) => findOpenings(site, plan).filter((opening) => opening.main && isFront(opening));
   let plan = planRooms(rng, site);
   for (let tries = 1; tries < PLANS_TRIED && frontSpots(plan).length === 0; tries++) plan = planRooms(rng, site);
@@ -102,7 +111,7 @@ export function buildHouse(world: World, rng: Rng, site: Rect, { facing, isFront
   if (facing) while (choices.length < DOOR_CHOICES && doorSpots.length > 0) choices.push(takeFrom(rng, doorSpots));
   const distance = ({ tx, ty }: Point) => (facing ? Math.hypot(tx - facing.tx, ty - facing.ty) : 0);
   const door = choices.reduce((best, other) => (distance(other) < distance(best) ? other : best));
-  world.set(door.tx, door.ty, Tile.Door);
+  world.set(door.tx, door.ty, frontDoor);
   openings.splice(openings.indexOf(door), 1);
 
   if (rng() < WINDOWED_CHANCE) {
